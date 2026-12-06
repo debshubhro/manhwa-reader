@@ -14,6 +14,7 @@ CONFIG_FILE = Path("series.json")
 CHAPTERS_DIR = Path("chapters")
 SEND_NEWEST_ON_BASELINE = True
 MAX_INITIAL_CHAPTERS = 1
+MIN_PANELS_PER_CHAPTER = 3
 
 
 def format_ch_num(num: float):
@@ -271,14 +272,13 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
     if last_ch == 0:
         latest_num = chapter_nums[-1]
         latest_label = format_ch_num(latest_num)
-        item["last_chapter"] = latest_label
-        updated = True
         if SEND_NEWEST_ON_BASELINE:
             target_nums = chapter_nums[-MAX_INITIAL_CHAPTERS:] if MAX_INITIAL_CHAPTERS > 0 else [latest_num]
-            print(f"  -> Baselined at Ch. {latest_label}; fetching {len(target_nums)} newest chapter(s).")
+            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_nums)} newest chapter(s).")
         else:
+            item["last_chapter"] = latest_label
             print(f"  -> Baselined at Chapter {latest_label}.")
-            return updated
+            return True
     else:
         target_nums = [n for n in chapter_nums if n > last_ch]
         if not target_nums:
@@ -293,8 +293,11 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
         page.wait_for_timeout(2000)
 
         image_urls = extract_chapter_panels(page)
-        if not image_urls:
-            print(f"  ! Warning: 0 chapter panels detected for Chapter {ch_label}, skipping.")
+        if len(image_urls) < MIN_PANELS_PER_CHAPTER:
+            print(
+                f"  ! Warning: only {len(image_urls)} panel(s) detected for Chapter {ch_label} "
+                f"(possibly locked/early-access), skipping."
+            )
             continue
 
         reader_html = build_reader_html(
