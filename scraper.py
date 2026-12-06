@@ -21,7 +21,7 @@ def format_ch_num(num: float):
 
 
 def extract_chapter_num(text: str) -> float | None:
-    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|\$|\?)", text, re.IGNORECASE)
+    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|$|\?)", text, re.IGNORECASE)
     if m:
         return float(m.group(1))
     m = re.search(r"(?:chapter|ch\.?)[-/\s_#]*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
@@ -335,4 +335,18 @@ def main():
                 if process_series(page, item, new_releases):
                     any_updated = True
             except Exception as exc:
-                print(f"  ! Error processing
+                print(f"  ! Error processing {item.get('title', item.get('slug'))}: {exc}")
+
+    if any_updated:
+        CONFIG_FILE.write_text(json.dumps(series_list, indent=2), encoding="utf-8")
+
+    generate_index()
+
+    if new_releases:
+        send_link_digest_email(new_releases)
+    else:
+        print("No new chapters found across any series; no email sent.")
+
+
+if __name__ == "__main__":
+    main()
