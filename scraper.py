@@ -21,7 +21,7 @@ def format_ch_num(num: float):
 
 
 def extract_chapter_num(text: str) -> float | None:
-    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|$|\?)", text, re.IGNORECASE)
+    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|\$|\?)", text, re.IGNORECASE)
     if m:
         return float(m.group(1))
     m = re.search(r"(?:chapter|ch\.?)[-/\s_#]*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
@@ -161,8 +161,9 @@ def send_link_digest_email(new_releases: list[dict]) -> None:
 def extract_chapter_panels(page) -> list[str]:
     page.evaluate(
         """async () => {
-            for (let i = 0; i < 10; i++) {
-                window.scrollBy(0, document.body.scrollHeight / 10);
+            const steps = 16;
+            for (let i = 0; i <= steps; i++) {
+                window.scrollTo(0, (document.body.scrollHeight * i) / steps);
                 await new Promise(r => setTimeout(r, 300));
             }
             window.scrollTo(0, 0);
@@ -172,39 +173,34 @@ def extract_chapter_panels(page) -> list[str]:
 
     return page.evaluate(
         """() => {
-            const candidates = Array.from(document.querySelectorAll('img')).filter(img => {
-                if (img.closest('header, nav, footer, aside, [class*="ad"], [class*="promo"], [class*="banner"], [class*="recommend"], [class*="discord"]')) return false;
-                const src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
-                if (!src.startsWith('http')) return false;
-                if (/\\.gif(?:\\?|$)/i.test(src) || /logo|avatar|icon|banner|promo|discord|vip|ad[-_]?/i.test(src)) return false;
-                const w = img.naturalWidth || img.width || 0;
-                const h = img.naturalHeight || img.height || 0;
-                return w >= 400 && h >= 180;
-            });
-            if (!candidates.length) return [];
+            const entries = [];
+            const seen = new Set();
 
-            const parentScores = new Map();
-            const parentImgs = new Map();
-            for (const img of candidates) {
-                const parent = img.closest('main, article, section, [class*="reader"], [class*="chapter"], [class*="content"]') || img.parentElement;
-                const w = img.naturalWidth || img.width || 600;
-                const h = img.naturalHeight || img.height || 800;
-                parentScores.set(parent, (parentScores.get(parent) || 0) + (w * h));
-                if (!parentImgs.has(parent)) parentImgs.set(parent, []);
-                parentImgs.get(parent).push(img);
-            }
+            for (const img of document.querySelectorAll('img')) {
+                const src = (img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '').trim();
+                if (!src.startsWith('http') || seen.has(src)) continue;
 
-            let bestParent = null;
-            let bestScore = -1;
-            for (const [parent, score] of parentScores.entries()) {
-                if (score > bestScore) {
-                    bestScore = score;
-                    bestParent = parent;
+                try {
+                    const u = new URL(src);
+                    const path = u.pathname.toLowerCase();
+                    if (!u.hostname.includes('cdn.asurascans.com') || !path.includes('/asura-images/chapters/')) {
+                        continue;
+                    }
+                    if (path.includes('/covers/') || path.includes('/profiles/')) {
+                        continue;
+                    }
+                } catch {
+                    continue;
                 }
+
+                const rect = img.getBoundingClientRect();
+                const absTop = rect.top + window.scrollY;
+                seen.add(src);
+                entries.push({ src, absTop });
             }
 
-            const chosen = bestParent ? parentImgs.get(bestParent) : candidates;
-            return [...new Set(chosen.map(img => img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src')))];
+            entries.sort((a, b) => a.absTop - b.absTop);
+            return entries.map(e => e.src);
         }"""
     )
 
@@ -238,7 +234,6 @@ def discover_chapter_numbers(page, series_url: str, comic_slug: str) -> list[flo
         if ch_num is not None:
             nums.add(ch_num)
 
-    # Fallback: scan main content text for "Chapter <num>" if links are JS-routed
     if not nums:
         main_text = page.evaluate(
             """() => {
@@ -340,18 +335,4 @@ def main():
                 if process_series(page, item, new_releases):
                     any_updated = True
             except Exception as exc:
-                print(f"  ! Error processing {item.get('title', item.get('slug'))}: {exc}")
-
-    if any_updated:
-        CONFIG_FILE.write_text(json.dumps(series_list, indent=2), encoding="utf-8")
-
-    generate_index()
-
-    if new_releases:
-        send_link_digest_email(new_releases)
-    else:
-        print("No new chapters found across any series; no email sent.")
-
-
-if __name__ == "__main__":
-    main()
+                print(f"  ! Error processing
