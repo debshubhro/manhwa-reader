@@ -17,11 +17,9 @@ MAX_INITIAL_CHAPTERS = 1
 
 
 def extract_chapter_num_from_url(href: str, text: str) -> float | None:
-    # Match /chapter/103 or /chapter/103.5 first
     m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|$|\?)", href, re.IGNORECASE)
     if m:
         return float(m.group(1))
-    # Fallback: trailing number in path or "Chapter 103" in text
     m = re.search(r"(?:chapter|ch\.?)[-/\s_]*(\d+(?:\.\d+)?)", f"{text} {href}", re.IGNORECASE)
     if m:
         return float(m.group(1))
@@ -238,34 +236,41 @@ def main():
                     }"""
                 )
 
-                # Pick the container holding the most tall/wide chapter panels to exclude promo/ad banners
                 image_urls = page.evaluate(
                     """() => {
                         const candidates = Array.from(document.querySelectorAll('img')).filter(img => {
-                            if (img.closest('header, nav, footer, aside, [class*="ad"], [class*="promo"], [class*="banner"], [class*="recommend"]')) return false;
+                            if (img.closest('header, nav, footer, aside, [class*="ad"], [class*="promo"], [class*="banner"], [class*="recommend"], [class*="discord"]')) return false;
                             const src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
+                            if (!src.startsWith('http')) return false;
+                            if (/\\.gif(?:\\?|$)/i.test(src) || /logo|avatar|icon|banner|promo|discord|vip|ad[-_]?/i.test(src)) return false;
                             const w = img.naturalWidth || img.width || 0;
                             const h = img.naturalHeight || img.height || 0;
-                            return src.startsWith('http') && w >= 500 && h >= 300 && !/logo|avatar|icon|banner|promo|ad[-_]?/i.test(src);
+                            return w >= 500 && h >= 250;
                         });
                         if (!candidates.length) return [];
 
-                        // Group by closest parent container that holds multiple panel images
-                        const counts = new Map();
+                        const parentScores = new Map();
+                        const parentImgs = new Map();
                         for (const img of candidates) {
-                            const parent = img.closest('[class*="reader"], [class*="chapter"], [class*="pages"], [class*="images"], main, article') || img.parentElement;
-                            counts.set(parent, (counts.get(parent) || 0) + 1);
+                            const parent = img.closest('main, article, section, [class*="reader"], [class*="chapter"], [class*="content"]') || img.parentElement;
+                            const w = img.naturalWidth || img.width || 600;
+                            const h = img.naturalHeight || img.height || 800;
+                            parentScores.set(parent, (parentScores.get(parent) || 0) + (w * h));
+                            if (!parentImgs.has(parent)) parentImgs.set(parent, []);
+                            parentImgs.get(parent).push(img);
                         }
+
                         let bestParent = null;
-                        let bestCount = 0;
-                        for (const [parent, count] of counts.entries()) {
-                            if (count > bestCount) {
-                                bestCount = count;
+                        let bestScore = -1;
+                        for (const [parent, score] of parentScores.entries()) {
+                            if (score > bestScore) {
+                                bestScore = score;
                                 bestParent = parent;
                             }
                         }
-                        const scoped = bestParent ? candidates.filter(img => bestParent.contains(img)) : candidates;
-                        return [...new Set(scoped.map(img => img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src')))];
+
+                        const chosen = bestParent ? parentImgs.get(bestParent) : candidates;
+                        return [...new Set(chosen.map(img => img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src')))];
                     }"""
                 )
 
