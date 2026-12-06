@@ -5,20 +5,33 @@ import os
 from pathlib import Path
 import re
 import smtplib
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from build_index import generate_index
 from camoufox.sync_api import Camoufox
 
 CONFIG_FILE = Path("series.json")
 CHAPTERS_DIR = Path("chapters")
-SEND_NEWEST_ON_BASELINE = True  # On first run (last_chapter == 0), set baseline & fetch newest chapter(s)
-MAX_INITIAL_CHAPTERS = 1       # How many newest chapters to fetch when last_chapter == 0
+SEND_NEWEST_ON_BASELINE = True
+MAX_INITIAL_CHAPTERS = 1
 
 
-def extract_chapter_num(text: str) -> float | None:
-    match = re.search(r"(?:chapter|ch\.?)[-/\s_]*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
-    return float(match.group(1)) if match else None
+def extract_chapter_num_from_url(href: str, text: str) -> float | None:
+    # Match /chapter/103 or /chapter/103.5 first
+    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|$|\?)", href, re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    # Fallback: trailing number in path or "Chapter 103" in text
+    m = re.search(r"(?:chapter|ch\.?)[-/\s_]*(\d+(?:\.\d+)?)", f"{text} {href}", re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"/(\d+(?:\.\d+)?)/?$", urlparse(href).path)
+    return float(m.group(1)) if m else None
+
+
+def comic_slug_from_url(series_url: str) -> str:
+    parts = [p for p in urlparse(series_url).path.split("/") if p]
+    return parts[-1].lower() if parts else ""
 
 
 def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_rel_path: str) -> str:
@@ -115,9 +128,7 @@ def send_link_digest_email(new_releases: list[dict]) -> None:
     else:
         subject = f"New Manga Updates ({len(new_releases)} chapters across {len(series_names)} series)"
 
-    lines = [
-        f"Found {len(new_releases)} new chapter(s) on Asura Scans:\n",
-    ]
+    lines = [f"Found {len(new_releases)} new chapter(s) on Asura Scans:\n"]
     for r in new_releases:
         rel_path = r["file_path"].as_posix()
         full_link = f"{base_url}{rel_path}" if base_url else rel_path
@@ -148,7 +159,8 @@ def main():
 
         for item in series_list:
             slug = item["slug"]
-            series_url = item["url"]
+            series_url = item["url"].rstrip("/")
+            comic_slug = comic_slug_from_url(series_url)
             last_ch = float(item.get("last_chapter", 0))
             out_dir = CHAPTERS_DIR / slug
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -158,25 +170,38 @@ def main():
 
             links = page.eval_on_selector_all(
                 "a[href]",
-                "els => els.map(e => ({ href: e.getAttribute('href'), text: e.innerText.trim() }))",
+                """els => els.map(e => ({
+                    href: e.getAttribute('href') || '',
+                    text: (e.innerText || '').trim(),
+                    inSidebar: Boolean(e.closest('aside, nav, footer, [class*="popular"], [class*="recommend"], [class*="trending"], [class*="sidebar"]'))
+                }))""",
             )
 
             chapters = []
             seen_urls = set()
             for link in links:
-                href = link["href"] or ""
-                if not re.search(r"(?:chapter|ch)[-/\s_]?\d+", f"{href} {link['text']}", re.IGNORECASE):
+                if link.get("inSidebar"):
                     continue
-                full_url = urljoin(series_url, href)
-                if full_url in seen_urls:
+                href = link["href"].strip()
+                if not href or href.startswith("#") or href.startswith("javascript:"):
                     continue
-                ch_num = extract_chapter_num(f"{link['text']} {href}")
-                if ch_num is not None:
+                full_url = urljoin(series_url + "/", href).rstrip("/")
+                full_lower = full_url.lower()
+
+                if comic_slug and comic_slug not in full_lower:
+                    continue
+                if full_lower == series_url.lower():
+                    continue
+                if "/chapter/" not in full_lower and not re.search(r"/\d+(?:\.\d+)?$", urlparse(full_url).path):
+                    continue
+
+                ch_num = extract_chapter_num_from_url(full_url, link["text"])
+                if ch_num is not None and full_url not in seen_urls:
                     seen_urls.add(full_url)
                     chapters.append((ch_num, full_url))
 
             if not chapters:
-                print(f"  ! No chapter links found on {series_url}.")
+                print(f"  ! No chapter links found for {comic_slug} on {series_url}.")
                 continue
 
             chapters.sort(key=lambda x: x[0])
@@ -203,19 +228,49 @@ def main():
                 print(f"  -> Fetching Chapter {ch_label}: {ch_url}")
                 page.goto(ch_url, wait_until="networkidle", timeout=45000)
 
-                image_urls = page.eval_on_selector_all(
-                    "img",
-                    """imgs => imgs
-                        .filter(img => {
-                            const src = img.currentSrc || img.getAttribute('src') || '';
+                page.evaluate(
+                    """async () => {
+                        for (let i = 0; i < 8; i++) {
+                            window.scrollBy(0, document.body.scrollHeight / 8);
+                            await new Promise(r => setTimeout(r, 250));
+                        }
+                        window.scrollTo(0, 0);
+                    }"""
+                )
+
+                # Pick the container holding the most tall/wide chapter panels to exclude promo/ad banners
+                image_urls = page.evaluate(
+                    """() => {
+                        const candidates = Array.from(document.querySelectorAll('img')).filter(img => {
+                            if (img.closest('header, nav, footer, aside, [class*="ad"], [class*="promo"], [class*="banner"], [class*="recommend"]')) return false;
+                            const src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
                             const w = img.naturalWidth || img.width || 0;
-                            return src.startsWith('http') && w >= 400 && !/logo|avatar|icon|banner/i.test(src);
-                        })
-                        .map(img => img.currentSrc || img.getAttribute('src'))""",
+                            const h = img.naturalHeight || img.height || 0;
+                            return src.startsWith('http') && w >= 500 && h >= 300 && !/logo|avatar|icon|banner|promo|ad[-_]?/i.test(src);
+                        });
+                        if (!candidates.length) return [];
+
+                        // Group by closest parent container that holds multiple panel images
+                        const counts = new Map();
+                        for (const img of candidates) {
+                            const parent = img.closest('[class*="reader"], [class*="chapter"], [class*="pages"], [class*="images"], main, article') || img.parentElement;
+                            counts.set(parent, (counts.get(parent) || 0) + 1);
+                        }
+                        let bestParent = null;
+                        let bestCount = 0;
+                        for (const [parent, count] of counts.entries()) {
+                            if (count > bestCount) {
+                                bestCount = count;
+                                bestParent = parent;
+                            }
+                        }
+                        const scoped = bestParent ? candidates.filter(img => bestParent.contains(img)) : candidates;
+                        return [...new Set(scoped.map(img => img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src')))];
+                    }"""
                 )
 
                 if not image_urls:
-                    print(f"  ! Warning: 0 panel images detected for Chapter {ch_label}, skipping.")
+                    print(f"  ! Warning: 0 chapter panels detected for Chapter {ch_label}, skipping.")
                     continue
 
                 reader_html = build_reader_html(
