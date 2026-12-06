@@ -1,277 +1,202 @@
-from email.message import EmailMessage
+from datetime import datetime
 import html
+from html.parser import HTMLParser
 import json
-import os
 from pathlib import Path
 import re
-import smtplib
-from urllib.parse import urljoin, urlparse
 
-from build_index import generate_index
-from camoufox.sync_api import Camoufox
-
-CONFIG_FILE = Path("series.json")
 CHAPTERS_DIR = Path("chapters")
-SEND_NEWEST_ON_BASELINE = True
-MAX_INITIAL_CHAPTERS = 1
+CONFIG_FILE = Path("series.json")
+OUTPUT_FILE = Path("index.html")
+PAGE_TITLE = "Asura Scans Chapter Index"
 
 
-def extract_chapter_num(text: str) -> float | None:
-    match = re.search(r"(?:chapter|ch\.?)[-/\s_]*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
-    return float(match.group(1)) if match else None
+class TitleExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_tag = None
+        self.title_text = []
+        self.h1_text = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("title", "h1"):
+            self.in_tag = tag
+
+    def handle_endtag(self, tag):
+        if tag == self.in_tag:
+            self.in_tag = None
+
+    def handle_data(self, data):
+        if self.in_tag == "h1":
+            self.h1_text.append(data)
+        elif self.in_tag == "title":
+            self.title_text.append(data)
+
+    def get_best_title(self, fallback: str) -> str:
+        h1 = "".join(self.h1_text).strip()
+        if h1:
+            return re.sub(r"\s+", " ", h1)
+        title = "".join(self.title_text).strip()
+        if title:
+            return re.sub(r"\s+", " ", title)
+        return fallback
 
 
-def comic_slug_from_url(series_url: str) -> str:
-    """Extracts e.g. 'damn-reincarnation-ce13e3a9' from '/comics/damn-reincarnation-ce13e3a9'."""
-    parts = [p for p in urlparse(series_url).path.split("/") if p]
-    return parts[-1].lower() if parts else ""
+def natural_sort_key(path: Path):
+    return [
+        int(part) if part.isdigit() else part.lower()
+        for part in re.split(r"(\d+)", str(path))
+    ]
 
 
-def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_rel_path: str) -> str:
-    imgs = "\n    ".join(
-        f'<img src="{html.escape(src)}" loading="lazy" alt="Page {i + 1}">'
-        for i, src in enumerate(image_urls)
-    )
-    page_title = f"{series_title} - Chapter {ch_label}"
-    return f"""<!DOCTYPE html>
+def extract_chapter_title(file_path: Path) -> str:
+    parser = TitleExtractor()
+    try:
+        parser.feed(file_path.read_text(encoding="utf-8", errors="ignore"))
+    except OSError:
+        pass
+    fallback = file_path.stem.replace("-", " ").replace("_", " ").title()
+    return parser.get_best_title(fallback)
+
+
+def generate_index():
+    series_meta = {}
+    if CONFIG_FILE.exists():
+        for entry in json.loads(CONFIG_FILE.read_text(encoding="utf-8")):
+            series_meta[entry["slug"]] = entry
+
+    sections = []
+    total_chapters = 0
+
+    slugs = list(series_meta.keys())
+    if CHAPTERS_DIR.exists():
+        for d in sorted(CHAPTERS_DIR.iterdir()):
+            if d.is_dir() and d.name not in series_meta:
+                slugs.append(d.name)
+
+    for slug in slugs:
+        series_dir = CHAPTERS_DIR / slug
+        meta = series_meta.get(slug, {})
+        series_title = meta.get("title", slug.replace("-", " ").title())
+        caught_up = meta.get("last_chapter", 0)
+
+        html_files = (
+            sorted(series_dir.glob("*.html"), key=natural_sort_key, reverse=True)
+            if series_dir.exists()
+            else []
+        )
+        total_chapters += len(html_files)
+
+        if html_files:
+            items = []
+            for fp in html_files:
+                href = html.escape(fp.as_posix())
+                ch_title = html.escape(extract_chapter_title(fp))
+                items.append(
+                    f'        <li><a href="{href}"><span>{ch_title}</span><span class="file">{html.escape(fp.name)}</span></a></li>'
+                )
+            list_html = "\n".join(items)
+        else:
+            list_html = f'        <li class="empty">Caught up to Ch. {caught_up} &mdash; waiting for new releases.</li>'
+
+        sections.append(f"""    <details open>
+      <summary>
+        <span class="series-title">{html.escape(series_title)}</span>
+        <span class="badge">Latest: Ch. {caught_up} &middot; {len(html_files)} saved</span>
+      </summary>
+      <ul>
+{list_html}
+      </ul>
+    </details>""")
+
+    updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    page_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="referrer" content="no-referrer">
-  <title>{html.escape(page_title)}</title>
+  <title>{html.escape(PAGE_TITLE)}</title>
   <style>
-    body {{
-      margin: 0;
-      background: #111111;
-      color: #eeeeee;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    :root {{
+      --bg: #0f1115;
+      --card: #181b22;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --border: #2a2f3a;
+      --accent: #a855f7;
     }}
-    .top-bar {{
-      position: sticky;
-      top: 0;
-      background: rgba(17, 17, 17, 0.92);
-      backdrop-filter: blur(6px);
-      padding: 0.75rem 1rem;
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 780px;
+      margin: 2.5rem auto;
+      padding: 0 1.25rem;
+      line-height: 1.5;
+    }}
+    header {{
+      margin-bottom: 1.75rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1rem;
+    }}
+    h1 {{ margin: 0 0 0.25rem 0; font-size: 1.65rem; }}
+    .meta {{ color: var(--muted); font-size: 0.875rem; }}
+    details {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 1rem;
+      padding: 0.85rem 1rem;
+    }}
+    summary {{
+      cursor: pointer;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 1px solid #2a2a2a;
-      z-index: 10;
-    }}
-    .top-bar a {{
-      color: #60a5fa;
-      text-decoration: none;
-      font-size: 0.9rem;
       font-weight: 600;
+      list-style: none;
     }}
-    h1 {{ font-size: 1rem; margin: 0; font-weight: 600; }}
-    .reader {{
-      max-width: 820px;
-      margin: 0 auto;
+    summary::-webkit-details-marker {{ display: none; }}
+    .series-title {{ font-size: 1.05rem; color: #ffffff; }}
+    .badge {{ font-size: 0.8rem; color: var(--muted); font-weight: 500; }}
+    ul {{
+      list-style: none;
+      padding: 0;
+      margin: 0.85rem 0 0 0;
       display: flex;
       flex-direction: column;
-      align-items: center;
+      gap: 0.45rem;
     }}
-    .reader img {{ width: 100%; height: auto; display: block; }}
+    li a {{
+      display: flex;
+      justify-content: space-between;
+      padding: 0.6rem 0.75rem;
+      background: #12141a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      text-decoration: none;
+      color: var(--accent);
+      font-weight: 500;
+    }}
+    li a:hover {{ border-color: var(--accent); }}
+    .file {{ font-family: monospace; font-size: 0.8rem; color: var(--muted); }}
+    .empty {{ color: var(--muted); font-size: 0.875rem; padding: 0.35rem 0; }}
   </style>
 </head>
 <body>
-  <header class="top-bar">
-    <a href="{index_rel_path}">&larr; All Chapters</a>
-    <h1>{html.escape(page_title)}</h1>
-    <span>{len(image_urls)} pages</span>
+  <header>
+    <h1>{html.escape(PAGE_TITLE)}</h1>
+    <div class="meta">{len(slugs)} series &middot; {total_chapters} saved chapters &middot; Updated {updated_at}</div>
   </header>
-  <main class="reader">
-    {imgs}
+  <main>
+{chr(10).join(sections)}
   </main>
 </body>
 </html>
 """
-
-
-def get_site_base_url() -> str:
-    explicit = os.environ.get("SITE_BASE_URL", "").strip().rstrip("/")
-    if explicit:
-        return f"{explicit}/"
-
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    if "/" in repo:
-        owner, name = repo.split("/", 1)
-        return f"https://{owner}.github.io/{name}/"
-
-    return ""
-
-
-def send_link_digest_email(new_releases: list[dict]) -> None:
-    smtp_user = os.environ.get("GMAIL_ADDRESS", "").strip()
-    smtp_pass = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
-    recipient = os.environ.get("NOTIFY_EMAIL", smtp_user).strip()
-
-    if not smtp_user or not smtp_pass or not recipient:
-        print("Skipping email: GMAIL_ADDRESS / GMAIL_APP_PASSWORD not set.")
-        return
-
-    base_url = get_site_base_url()
-    index_url = f"{base_url}index.html" if base_url else "index.html"
-
-    series_names = list(dict.fromkeys(r["series_title"] for r in new_releases))
-    if len(series_names) == 1:
-        subject = f"New Manga Update: {series_names[0]} ({len(new_releases)} ch.)"
-    else:
-        subject = f"New Manga Updates ({len(new_releases)} chapters across {len(series_names)} series)"
-
-    lines = [f"Found {len(new_releases)} new chapter(s) on Asura Scans:\n"]
-    for r in new_releases:
-        rel_path = r["file_path"].as_posix()
-        full_link = f"{base_url}{rel_path}" if base_url else rel_path
-        lines.append(f"- {r['series_title']} — Chapter {r['chapter']} ({r['pages']} pages): {full_link}")
-
-    lines.append(f"\nFull index: {index_url}")
-
-    msg = EmailMessage()
-    msg["From"] = smtp_user
-    msg["To"] = recipient
-    msg["Subject"] = subject
-    msg.set_content("\n".join(lines))
-
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-        smtp.login(smtp_user, smtp_pass)
-        smtp.send_message(msg)
-
-    print(f"Sent link digest email to {recipient} with {len(new_releases)} chapter link(s).")
-
-
-def main():
-    series_list = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    updated = False
-    new_releases: list[dict] = []
-
-    with Camoufox(headless=True) as browser:
-        page = browser.new_page()
-
-        for item in series_list:
-            slug = item["slug"]
-            series_url = item["url"]
-            comic_slug = comic_slug_from_url(series_url)
-            last_ch = float(item.get("last_chapter", 0))
-            out_dir = CHAPTERS_DIR / slug
-            out_dir.mkdir(parents=True, exist_ok=True)
-
-            print(f"Checking {item['title']} (caught up to Ch. {last_ch})...")
-            page.goto(series_url, wait_until="networkidle", timeout=45000)
-
-            links = page.eval_on_selector_all(
-                "a[href]",
-                """els => els.map(e => ({
-                    href: e.getAttribute('href') || '',
-                    text: (e.innerText || '').trim(),
-                    inSidebar: Boolean(e.closest('aside, nav, footer, [class*="popular"], [class*="recommend"], [class*="trending"], [class*="sidebar"]'))
-                }))""",
-            )
-
-            chapters = []
-            seen_urls = set()
-            for link in links:
-                if link.get("inSidebar"):
-                    continue
-                href = link["href"]
-                full_url = urljoin(series_url, href)
-                full_lower = full_url.lower()
-
-                # Must belong to this specific comic slug and look like a chapter link
-                if comic_slug and comic_slug not in full_lower:
-                    continue
-                if full_lower.rstrip("/") == series_url.rstrip("/").lower():
-                    continue
-                if not re.search(r"(?:chapter|ch)[-/\s_]*\d+", f"{href} {link['text']}", re.IGNORECASE):
-                    continue
-
-                ch_num = extract_chapter_num(f"{link['text']} {href}")
-                if ch_num is not None and full_url not in seen_urls:
-                    seen_urls.add(full_url)
-                    chapters.append((ch_num, full_url))
-
-            if not chapters:
-                print(f"  ! No matching chapter links found for {comic_slug} on {series_url}.")
-                continue
-
-            chapters.sort(key=lambda x: x[0])
-
-            if last_ch == 0:
-                latest_num = chapters[-1][0]
-                latest_label = int(latest_num) if latest_num.is_integer() else latest_num
-                item["last_chapter"] = latest_label
-                updated = True
-                if SEND_NEWEST_ON_BASELINE:
-                    target_chapters = chapters[-MAX_INITIAL_CHAPTERS:] if MAX_INITIAL_CHAPTERS > 0 else [chapters[-1]]
-                    print(f"  -> Baselined at Ch. {latest_label}; fetching {len(target_chapters)} newest chapter(s).")
-                else:
-                    print(f"  -> Baselined at Chapter {latest_label}.")
-                    continue
-            else:
-                target_chapters = [(num, url) for num, url in chapters if num > last_ch]
-                if not target_chapters:
-                    print("  -> Already up to date.")
-                    continue
-
-            for ch_num, ch_url in target_chapters:
-                ch_label = int(ch_num) if ch_num.is_integer() else ch_num
-                print(f"  -> Fetching Chapter {ch_label}: {ch_url}")
-                page.goto(ch_url, wait_until="networkidle", timeout=45000)
-
-                # Scroll down briefly so lazy-loaded chapter panels render with naturalWidth
-                page.evaluate("async () => { for (let i = 0; i < 6; i++) { window.scrollBy(0, document.body.scrollHeight / 6); await new Promise(r => setTimeout(r, 250)); } window.scrollTo(0, 0); }")
-
-                image_urls = page.eval_on_selector_all(
-                    "img",
-                    """imgs => imgs
-                        .filter(img => {
-                            if (img.closest('header, nav, footer, aside')) return false;
-                            const src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '';
-                            const w = img.naturalWidth || img.width || 0;
-                            const h = img.naturalHeight || img.height || 0;
-                            return src.startsWith('http') && w >= 500 && h >= 200 && !/logo|avatar|icon|banner|cover|thumb/i.test(src);
-                        })
-                        .map(img => img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src'))""",
-                )
-
-                if not image_urls:
-                    print(f"  ! Warning: 0 chapter panels detected for Chapter {ch_label}, skipping.")
-                    continue
-
-                reader_html = build_reader_html(
-                    series_title=item["title"],
-                    ch_label=ch_label,
-                    image_urls=image_urls,
-                    index_rel_path="../../index.html",
-                )
-                out_file = out_dir / f"chapter-{ch_label}.html"
-                out_file.write_text(reader_html, encoding="utf-8")
-
-                if ch_num > float(item.get("last_chapter", 0)):
-                    item["last_chapter"] = ch_label
-                updated = True
-                new_releases.append(
-                    {
-                        "slug": slug,
-                        "series_title": item["title"],
-                        "chapter": ch_label,
-                        "pages": len(image_urls),
-                        "file_path": out_file,
-                    }
-                )
-
-    if updated:
-        CONFIG_FILE.write_text(json.dumps(series_list, indent=2), encoding="utf-8")
-
-    generate_index()
-
-    if new_releases:
-        send_link_digest_email(new_releases)
-    else:
-        print("No new chapters found across any series; no email sent.")
+    OUTPUT_FILE.write_text(page_html, encoding="utf-8")
+    print(f"Generated {OUTPUT_FILE} ({total_chapters} saved chapters across {len(slugs)} series).")
 
 
 if __name__ == "__main__":
-    main()
+    generate_index()
