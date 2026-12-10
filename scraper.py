@@ -80,25 +80,48 @@ def discover_series_cover(page, slug: str = "", title: str = "") -> str:
                 if (srcLower.includes('/chapters/') || srcLower.includes('/profiles/')) continue;
 
                 let score = 0;
-                if (slugClean && srcLower.includes(slugClean)) score += 5;
-                if (slugTokens.length > 0 && slugTokens.every(t => srcLower.includes(t))) score += 3;
-                if (titleTokens.length > 0 && titleTokens.every(t => altLower.includes(t))) score += 4;
+                if (slugClean && srcLower.includes(slugClean)) score += 6;
+                if (slugTokens.length > 0 && slugTokens.every(t => srcLower.includes(t))) score += 4;
+                if (titleTokens.length > 0 && titleTokens.every(t => altLower.includes(t))) score += 5;
                 if (!clsLower.includes('blur-')) score += 2;
 
-                candidates.push({ src, score });
+                if (score >= 4) {
+                    candidates.push({ src, score });
+                }
             }
 
             candidates.sort((a, b) => b.score - a.score);
-            if (candidates.length > 0 && candidates[0].score > 0) {
-                return candidates[0].src;
-            }
-
-            const fallback = candidates.find(c => !c.src.toLowerCase().includes('/profiles/'));
-            return fallback ? fallback.src : '';
+            return candidates.length > 0 ? candidates[0].src : '';
         }""",
         {"slugClean": slug_clean, "slugTokens": slug_tokens, "titleTokens": title_tokens},
     )
     return (cover or "").strip()
+
+
+def update_existing_reader_covers(out_dir: Path, series_title: str, cover_url: str) -> None:
+    if not cover_url or not out_dir.exists():
+        return
+    escaped_cover = html.escape(cover_url)
+    escaped_alt = html.escape(f"{series_title} cover")
+    new_tag = f'<img class="series-cover" src="{escaped_cover}" alt="{escaped_alt}">'
+
+    for html_file in out_dir.glob("chapter-*.html"):
+        text = html_file.read_text(encoding="utf-8")
+        if '<img class="series-cover"' in text:
+            updated_text = re.sub(
+                r'<img class="series-cover"[^>]*>',
+                new_tag,
+                text,
+                count=1,
+            )
+        else:
+            updated_text = text.replace(
+                '<section class="series-banner">\n',
+                f'<section class="series-banner">\n    {new_tag}\n',
+                1,
+            )
+        if updated_text != text:
+            html_file.write_text(updated_text, encoding="utf-8")
 
 
 def build_reader_html(
@@ -411,6 +434,9 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
     if cover_url and cover_url != (item.get("cover_url") or "").strip():
         item["cover_url"] = cover_url
         updated = True
+    effective_cover = (item.get("cover_url") or "").strip()
+    if effective_cover:
+        update_existing_reader_covers(out_dir, item["title"], effective_cover)
 
     chapters = discover_chapters(page, series_url)
     if not chapters:
@@ -428,6 +454,9 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
             if refreshed_cover and refreshed_cover != (item.get("cover_url") or "").strip():
                 item["cover_url"] = refreshed_cover
                 updated = True
+            effective_cover = (item.get("cover_url") or "").strip()
+            if effective_cover:
+                update_existing_reader_covers(out_dir, item["title"], effective_cover)
             chapters = discover_chapters(page, series_url)
 
     if not chapters:
@@ -449,8 +478,6 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
         if not target_chapters:
             print("  -> Already up to date.")
             return updated
-
-    cover_url = (item.get("cover_url") or "").strip()
 
     for ch_num, ch_url in target_chapters:
         discovered_ch_hash = extract_hash_from_url(ch_url, slug)
@@ -477,7 +504,7 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
             ch_label=ch_label,
             image_urls=image_urls,
             index_rel_path="../../index.html",
-            cover_url=cover_url,
+            cover_url=effective_cover,
         )
         out_file = out_dir / f"chapter-{ch_label}.html"
         out_file.write_text(reader_html, encoding="utf-8")
