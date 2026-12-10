@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 import smtplib
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from build_index import generate_index
 from camoufox.sync_api import Camoufox
@@ -29,6 +29,25 @@ def extract_chapter_num(text: str) -> float | None:
     if m:
         return float(m.group(1))
     return None
+
+
+def build_series_url(item: dict) -> str:
+    slug = item["slug"].strip().strip("/")
+    series_hash = (item.get("hash") or "").strip().lstrip("-")
+    if series_hash:
+        return f"https://asurascans.com/comics/{slug}-{series_hash}"
+    if item.get("url"):
+        return item["url"].rstrip("/")
+    return f"https://asurascans.com/comics/{slug}"
+
+
+def extract_hash_from_series_url(series_url: str, slug: str) -> str:
+    last_seg = [p for p in urlparse(series_url).path.split("/") if p][-1].lower()
+    prefix = f"{slug.lower()}-"
+    if last_seg.startswith(prefix) and len(last_seg) > len(prefix):
+        return last_seg[len(prefix):]
+    m = re.search(r"-([0-9a-f]{6,12})$", last_seg, re.IGNORECASE)
+    return m.group(1).lower() if m else ""
 
 
 def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_rel_path: str) -> str:
@@ -222,8 +241,9 @@ def discover_chapters(page, series_url: str) -> list[tuple[float, str]]:
     return sorted(by_num.items(), key=lambda x: x[0])
 
 
-def resolve_updated_series_url(page, item: dict) -> str | None:
-    slug_words = [w for w in re.split(r"[-_]+", item.get("slug", "").lower()) if len(w) > 2]
+def discover_series_hash(page, item: dict) -> str | None:
+    slug = (item.get("slug") or "").strip().lower()
+    slug_words = [w for w in re.split(r"[-_]+", slug) if len(w) > 2]
     title_lower = (item.get("title") or "").strip().lower()
 
     for index_url in ("https://asurascans.com/comics", "https://asurascans.com"):
@@ -244,10 +264,12 @@ def resolve_updated_series_url(page, item: dict) -> str | None:
                 full = urljoin(index_url, href).rstrip("/")
                 full_lower = full.lower()
                 text = c.get("text") or ""
-                if title_lower and title_lower in text:
-                    return full
-                if slug_words and all(w in full_lower for w in slug_words[:3]):
-                    return full
+                if (title_lower and title_lower in text) or (slug and slug in full_lower) or (
+                    slug_words and all(w in full_lower for w in slug_words[:3])
+                ):
+                    found_hash = extract_hash_from_series_url(full, slug)
+                    if found_hash:
+                        return found_hash
         except Exception:
             continue
 
@@ -256,12 +278,19 @@ def resolve_updated_series_url(page, item: dict) -> str | None:
 
 def process_series(page, item: dict, new_releases: list[dict]) -> bool:
     slug = item["slug"]
-    series_url = item["url"].rstrip("/")
     last_ch = float(item.get("last_chapter", 0))
     out_dir = CHAPTERS_DIR / slug
     out_dir.mkdir(parents=True, exist_ok=True)
     updated = False
 
+    if not (item.get("hash") or "").strip():
+        discovered_hash = discover_series_hash(page, item)
+        if discovered_hash:
+            item["hash"] = discovered_hash
+            updated = True
+            print(f"  -> Discovered hash '{discovered_hash}' for {item['title']}")
+
+    series_url = build_series_url(item)
     print(f"Checking {item['title']} (caught up to Ch. {last_ch})...")
     page.goto(series_url, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(2500)
@@ -270,12 +299,12 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
 
     chapters = discover_chapters(page, series_url)
     if not chapters:
-        new_series_url = resolve_updated_series_url(page, item)
-        if new_series_url and new_series_url != series_url:
-            print(f"  -> Detected new series URL: {new_series_url}")
-            item["url"] = new_series_url
-            series_url = new_series_url
+        refreshed_hash = discover_series_hash(page, item)
+        if refreshed_hash and refreshed_hash != (item.get("hash") or "").strip():
+            print(f"  -> Updated hash from '{item.get('hash', '')}' to '{refreshed_hash}'")
+            item["hash"] = refreshed_hash
             updated = True
+            series_url = build_series_url(item)
             page.goto(series_url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(2500)
             page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
