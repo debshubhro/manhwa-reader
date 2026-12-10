@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 import smtplib
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 from build_index import generate_index
 from camoufox.sync_api import Camoufox
@@ -29,19 +29,6 @@ def extract_chapter_num(text: str) -> float | None:
     if m:
         return float(m.group(1))
     return None
-
-
-def comic_slug_from_url(series_url: str) -> str:
-    parts = [p for p in urlparse(series_url).path.split("/") if p]
-    return parts[-1].lower() if parts else ""
-
-
-def build_chapter_url(item: dict, ch_num: float) -> str:
-    ch_label = format_ch_num(ch_num)
-    template = (item.get("chapter_url_template") or "").strip()
-    if template:
-        return template.format(chapter=ch_label)
-    return f"{item['url'].rstrip('/')}/chapter/{ch_label}"
 
 
 def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_rel_path: str) -> str:
@@ -206,7 +193,7 @@ def extract_chapter_panels(page) -> list[str]:
     )
 
 
-def discover_chapter_numbers(page, series_url: str, comic_slug: str) -> list[float]:
+def discover_chapters(page, series_url: str) -> list[tuple[float, str]]:
     links = page.eval_on_selector_all(
         "a[href]",
         """els => els.map(e => ({
@@ -216,43 +203,60 @@ def discover_chapter_numbers(page, series_url: str, comic_slug: str) -> list[flo
         }))""",
     )
 
-    nums = set()
+    by_num: dict[float, str] = {}
     for link in links:
         if link.get("inSidebar"):
             continue
-        href = link["href"].strip()
+        href = (link["href"] or "").strip()
         if not href or href.startswith("#") or href.startswith("javascript:"):
             continue
-        full_url = urljoin(series_url + "/", href).rstrip("/")
-        full_lower = full_url.lower()
 
-        if comic_slug and comic_slug not in full_lower:
-            continue
-        if full_lower == series_url.lower():
+        full_url = urljoin(series_url.rstrip("/") + "/", href).rstrip("/")
+        if "/chapter/" not in full_url.lower():
             continue
 
         ch_num = extract_chapter_num(full_url) or extract_chapter_num(link["text"])
-        if ch_num is not None:
-            nums.add(ch_num)
+        if ch_num is not None and ch_num not in by_num:
+            by_num[ch_num] = full_url
 
-    if not nums:
-        main_text = page.evaluate(
-            """() => {
-                const clone = document.body.cloneNode(true);
-                clone.querySelectorAll('header, nav, footer, aside, [class*="popular"], [class*="recommend"], [class*="sidebar"]').forEach(el => el.remove());
-                return clone.innerText || '';
-            }"""
-        )
-        for m in re.finditer(r"\bChapter\s+(\d+(?:\.\d+)?)\b", main_text, re.IGNORECASE):
-            nums.add(float(m.group(1)))
+    return sorted(by_num.items(), key=lambda x: x[0])
 
-    return sorted(nums)
+
+def resolve_updated_series_url(page, item: dict) -> str | None:
+    slug_words = [w for w in re.split(r"[-_]+", item.get("slug", "").lower()) if len(w) > 2]
+    title_lower = (item.get("title") or "").strip().lower()
+
+    for index_url in ("https://asurascans.com/comics", "https://asurascans.com"):
+        try:
+            page.goto(index_url, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2000)
+            candidates = page.eval_on_selector_all(
+                "a[href*='/comics/']",
+                """els => els.map(e => ({
+                    href: e.getAttribute('href') || '',
+                    text: (e.innerText || '').trim().toLowerCase()
+                }))""",
+            )
+            for c in candidates:
+                href = (c.get("href") or "").strip()
+                if not href or "/chapter/" in href.lower():
+                    continue
+                full = urljoin(index_url, href).rstrip("/")
+                full_lower = full.lower()
+                text = c.get("text") or ""
+                if title_lower and title_lower in text:
+                    return full
+                if slug_words and all(w in full_lower for w in slug_words[:3]):
+                    return full
+        except Exception:
+            continue
+
+    return None
 
 
 def process_series(page, item: dict, new_releases: list[dict]) -> bool:
     slug = item["slug"]
     series_url = item["url"].rstrip("/")
-    comic_slug = comic_slug_from_url(series_url)
     last_ch = float(item.get("last_chapter", 0))
     out_dir = CHAPTERS_DIR / slug
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -264,30 +268,42 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
     page.wait_for_timeout(1000)
 
-    chapter_nums = discover_chapter_numbers(page, series_url, comic_slug)
-    if not chapter_nums:
-        print(f"  ! No chapter numbers found for {comic_slug} on {series_url}.")
-        return False
+    chapters = discover_chapters(page, series_url)
+    if not chapters:
+        new_series_url = resolve_updated_series_url(page, item)
+        if new_series_url and new_series_url != series_url:
+            print(f"  -> Detected new series URL: {new_series_url}")
+            item["url"] = new_series_url
+            series_url = new_series_url
+            updated = True
+            page.goto(series_url, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2500)
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            page.wait_for_timeout(1000)
+            chapters = discover_chapters(page, series_url)
+
+    if not chapters:
+        print(f"  ! No chapter links found on {series_url}.")
+        return updated
 
     if last_ch == 0:
-        latest_num = chapter_nums[-1]
+        latest_num, _ = chapters[-1]
         latest_label = format_ch_num(latest_num)
         if SEND_NEWEST_ON_BASELINE:
-            target_nums = chapter_nums[-MAX_INITIAL_CHAPTERS:] if MAX_INITIAL_CHAPTERS > 0 else [latest_num]
-            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_nums)} newest chapter(s).")
+            target_chapters = chapters[-MAX_INITIAL_CHAPTERS:] if MAX_INITIAL_CHAPTERS > 0 else [chapters[-1]]
+            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_chapters)} newest chapter(s).")
         else:
             item["last_chapter"] = latest_label
             print(f"  -> Baselined at Chapter {latest_label}.")
             return True
     else:
-        target_nums = [n for n in chapter_nums if n > last_ch]
-        if not target_nums:
+        target_chapters = [(num, url) for num, url in chapters if num > last_ch]
+        if not target_chapters:
             print("  -> Already up to date.")
-            return False
+            return updated
 
-    for ch_num in target_nums:
+    for ch_num, ch_url in target_chapters:
         ch_label = format_ch_num(ch_num)
-        ch_url = build_chapter_url(item, ch_num)
         print(f"  -> Fetching Chapter {ch_label}: {ch_url}")
         page.goto(ch_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(2000)
