@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Asura Scans Reader Index</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 1.5rem 1rem 3rem;
+      background: #111111;
+      color: #eeeeee;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .page-header {
+      margin-bottom: 1.5rem;
+      border-bottom: 1px solid #26262a;
+      padding-bottom: 0.75rem;
+    }
+    .page-header h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.5rem;
+      color: #ffffff;
+    }
+    .page-header p {
+      margin: 0;
+      color: #a1a1aa;
+      font-size: 0.92rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+      gap: 1rem;
+    }
+    .series-card {
+      display: flex;
+      gap: 0.95rem;
+      background: #19191b;
+      border: 1px solid #2c2c30;
+      border-radius: 10px;
+      padding: 0.85rem;
+      box-sizing: border-box;
+    }
+    .card-cover {
+      width: 78px;
+      height: 112px;
+      object-fit: cover;
+      border-radius: 6px;
+      flex-shrink: 0;
+      border: 1px solid #333338;
+    }
+    .card-cover-placeholder {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #222226;
+      color: #8e8e98;
+      font-size: 0.75rem;
+      text-align: center;
+    }
+    .card-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.5rem;
+      margin-bottom: 0.6rem;
+    }
+    .card-title {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .ch-badge {
+      background: #232732;
+      color: #93c5fd;
+      border: 1px solid #334155;
+      border-radius: 999px;
+      padding: 0.2rem 0.55rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .ch-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+    .ch-link {
+      display: inline-block;
+      padding: 0.3rem 0.55rem;
+      background: #242429;
+      color: #e4e4e7;
+      border: 1px solid #35353c;
+      border-radius: 6px;
+      text-decoration: none;
+      font-size: 0.82rem;
+    }
+    .ch-link:hover {
+      border-color: #60a5fa;
+      color: #93c5fd;
+    }
+    .empty-note {
+      color: #8e8e98;
+      font-size: 0.85rem;
+    }
+    @media (max-width: 520px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="page-header">
+      <h1>Tracked Manhwa</h1>
+      <p>Cover art, latest tracked chapter, and saved reader links</p>
+    </header>
+    <main class="grid">
+      <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Damn Reincarnation cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Damn Reincarnation</h2>
+          <span class="ch-badge">Latest: Ch. 103</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/damn-reincarnation/chapter-103.html">Ch. 103</a></div>
+      </div>
+    </article>
+    <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Solo Max-Level Newbie cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Solo Max-Level Newbie</h2>
+          <span class="ch-badge">Latest: Ch. 288</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/solo-max-level-newbie/chapter-288.html">Ch. 288</a></div>
+      </div>
+    </article>
+    <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Surviving the Game as a Barbarian cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Surviving the Game as a Barbarian</h2>
+          <span class="ch-badge">Latest: Ch. 173</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/surviving-the-game-as-a-barbarian/chapter-173.html">Ch. 173</a></div>
+      </div>
+    </article>
+    <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Myst, Might, Mayhem cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Myst, Might, Mayhem</h2>
+          <span class="ch-badge">Latest: Ch. 128</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/myst-might-mayhem/chapter-128.html">Ch. 128</a></div>
+      </div>
+    </article>
+    <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Absolute Sword Sense cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Absolute Sword Sense</h2>
+          <span class="ch-badge">Latest: Ch. 212</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/absolute-sword-sense/chapter-212.html">Ch. 212</a></div>
+      </div>
+    </article>
+    <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Only I Have an EX-Grade Summon cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Only I Have an EX-Grade Summon</h2>
+          <span class="ch-badge">Latest: Ch. 49</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/only-i-have-an-ex-grade-summon/chapter-49.html">Ch. 49</a></div>
+      </div>
+    </article>
+    <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Pick Up a Grimoire Become a Mage cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Pick Up a Grimoire Become a Mage</h2>
+          <span class="ch-badge">Latest: Ch. 16</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/pick-up-a-grimoire-become-a-mage/chapter-16.html">Ch. 16</a></div>
+      </div>
+    </article>
+    <article class="series-card">
+      <img class="card-cover" src="https://cdn.asurascans.com/asura-images/covers/shadow-slave.dad92a.webp" alt="Solo Leveling: Ragnarok cover">
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">Solo Leveling: Ragnarok</h2>
+          <span class="ch-badge">Latest: Ch. 76</span>
+        </div>
+        <div class="ch-list"><a class="ch-link" href="chapters/solo-leveling-ragnarok/chapter-76.html">Ch. 76</a></div>
+      </div>
+    </article>
+    </main>
+  </div>
+</body>
+</html>
