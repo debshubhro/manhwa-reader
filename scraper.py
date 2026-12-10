@@ -22,7 +22,7 @@ def format_ch_num(num: float):
 
 
 def extract_chapter_num(text: str) -> float | None:
-    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|$|\?)", text, re.IGNORECASE)
+    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|\$|\?)", text, re.IGNORECASE)
     if m:
         return float(m.group(1))
     m = re.search(r"(?:chapter|ch\.?)[-/\s_#]*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
@@ -41,12 +41,21 @@ def build_series_url(item: dict) -> str:
     return f"https://asurascans.com/comics/{slug}"
 
 
-def extract_hash_from_series_url(series_url: str, slug: str) -> str:
-    last_seg = [p for p in urlparse(series_url).path.split("/") if p][-1].lower()
+def extract_hash_from_url(url_str: str, slug: str) -> str:
+    path_parts = [p for p in urlparse(url_str).path.split("/") if p]
+    comic_seg = ""
+    for i, part in enumerate(path_parts):
+        if part.lower() == "comics" and i + 1 < len(path_parts):
+            comic_seg = path_parts[i + 1].lower()
+            break
+    if not comic_seg and path_parts:
+        comic_seg = path_parts[-1].lower()
+
     prefix = f"{slug.lower()}-"
-    if last_seg.startswith(prefix) and len(last_seg) > len(prefix):
-        return last_seg[len(prefix):]
-    m = re.search(r"-([0-9a-f]{6,12})$", last_seg, re.IGNORECASE)
+    if comic_seg.startswith(prefix) and len(comic_seg) > len(prefix):
+        return comic_seg[len(prefix):]
+
+    m = re.search(r"-([a-z0-9]{4,16})\$", comic_seg, re.IGNORECASE)
     return m.group(1).lower() if m else ""
 
 
@@ -243,13 +252,16 @@ def discover_chapters(page, series_url: str) -> list[tuple[float, str]]:
 
 def discover_series_hash(page, item: dict) -> str | None:
     slug = (item.get("slug") or "").strip().lower()
-    slug_words = [w for w in re.split(r"[-_]+", slug) if len(w) > 2]
-    title_lower = (item.get("title") or "").strip().lower()
+    slug_tokens = [w for w in re.split(r"[-_]+", slug) if len(w) > 2 and w not in {"the", "and", "with", "from"}]
+    title_tokens = [w for w in re.findall(r"[a-z0-9]+", (item.get("title") or "").lower()) if len(w) > 2]
 
     for index_url in ("https://asurascans.com/comics", "https://asurascans.com"):
         try:
             page.goto(index_url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(2000)
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            page.wait_for_timeout(1000)
+
             candidates = page.eval_on_selector_all(
                 "a[href*='/comics/']",
                 """els => els.map(e => ({
@@ -264,10 +276,12 @@ def discover_series_hash(page, item: dict) -> str | None:
                 full = urljoin(index_url, href).rstrip("/")
                 full_lower = full.lower()
                 text = c.get("text") or ""
-                if (title_lower and title_lower in text) or (slug and slug in full_lower) or (
-                    slug_words and all(w in full_lower for w in slug_words[:3])
-                ):
-                    found_hash = extract_hash_from_series_url(full, slug)
+
+                slug_match = bool(slug_tokens) and all(t in full_lower for t in slug_tokens)
+                title_match = bool(title_tokens) and all(t in text for t in title_tokens)
+
+                if slug_match or title_match:
+                    found_hash = extract_hash_from_url(full, slug)
                     if found_hash:
                         return found_hash
         except Exception:
@@ -320,81 +334,4 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
         latest_label = format_ch_num(latest_num)
         if SEND_NEWEST_ON_BASELINE:
             target_chapters = chapters[-MAX_INITIAL_CHAPTERS:] if MAX_INITIAL_CHAPTERS > 0 else [chapters[-1]]
-            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_chapters)} newest chapter(s).")
-        else:
-            item["last_chapter"] = latest_label
-            print(f"  -> Baselined at Chapter {latest_label}.")
-            return True
-    else:
-        target_chapters = [(num, url) for num, url in chapters if num > last_ch]
-        if not target_chapters:
-            print("  -> Already up to date.")
-            return updated
-
-    for ch_num, ch_url in target_chapters:
-        ch_label = format_ch_num(ch_num)
-        print(f"  -> Fetching Chapter {ch_label}: {ch_url}")
-        page.goto(ch_url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(2000)
-
-        image_urls = extract_chapter_panels(page)
-        if len(image_urls) < MIN_PANELS_PER_CHAPTER:
-            print(
-                f"  ! Warning: only {len(image_urls)} panel(s) detected for Chapter {ch_label} "
-                f"(possibly locked/early-access), skipping."
-            )
-            continue
-
-        reader_html = build_reader_html(
-            series_title=item["title"],
-            ch_label=ch_label,
-            image_urls=image_urls,
-            index_rel_path="../../index.html",
-        )
-        out_file = out_dir / f"chapter-{ch_label}.html"
-        out_file.write_text(reader_html, encoding="utf-8")
-
-        if ch_num > float(item.get("last_chapter", 0)):
-            item["last_chapter"] = ch_label
-        updated = True
-        new_releases.append(
-            {
-                "slug": slug,
-                "series_title": item["title"],
-                "chapter": ch_label,
-                "pages": len(image_urls),
-                "file_path": out_file,
-            }
-        )
-
-    return updated
-
-
-def main():
-    series_list = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    any_updated = False
-    new_releases: list[dict] = []
-
-    with Camoufox(headless=True) as browser:
-        page = browser.new_page()
-
-        for item in series_list:
-            try:
-                if process_series(page, item, new_releases):
-                    any_updated = True
-            except Exception as exc:
-                print(f"  ! Error processing {item.get('title', item.get('slug'))}: {exc}")
-
-    if any_updated:
-        CONFIG_FILE.write_text(json.dumps(series_list, indent=2), encoding="utf-8")
-
-    generate_index()
-
-    if new_releases:
-        send_link_digest_email(new_releases)
-    else:
-        print("No new chapters found across any series; no email sent.")
-
-
-if __name__ == "__main__":
-    main()
+            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_chapters)}
