@@ -59,12 +59,41 @@ def extract_hash_from_url(url_str: str, slug: str) -> str:
     return m.group(1).lower() if m else ""
 
 
-def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_rel_path: str) -> str:
+def discover_series_cover(page) -> str:
+    cover = page.evaluate(
+        """() => {
+            for (const img of document.querySelectorAll('img')) {
+                const src = (img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '').trim();
+                if (!src.startsWith('http')) continue;
+                const lower = src.toLowerCase();
+                if (lower.includes('/covers/') || lower.includes('cover')) {
+                    return src;
+                }
+            }
+            const og = document.querySelector('meta[property="og:image"]');
+            return og ? (og.getAttribute('content') || '').trim() : '';
+        }"""
+    )
+    return (cover or "").strip()
+
+
+def build_reader_html(
+    series_title: str,
+    ch_label,
+    image_urls: list[str],
+    index_rel_path: str,
+    cover_url: str = "",
+) -> str:
     imgs = "\n    ".join(
         f'<img src="{html.escape(src)}" loading="lazy" alt="Page {i + 1}">'
         for i, src in enumerate(image_urls)
     )
     page_title = f"{series_title} - Chapter {ch_label}"
+    cover_html = (
+        f'<img class="series-cover" src="{html.escape(cover_url)}" alt="{html.escape(series_title)} cover">'
+        if cover_url
+        else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -82,7 +111,7 @@ def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_
     .top-bar {{
       position: sticky;
       top: 0;
-      background: rgba(17, 17, 17, 0.92);
+      background: rgba(17, 17, 17, 0.94);
       backdrop-filter: blur(6px);
       padding: 0.75rem 1rem;
       display: flex;
@@ -97,7 +126,43 @@ def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_
       font-size: 0.9rem;
       font-weight: 600;
     }}
-    h1 {{ font-size: 1rem; margin: 0; font-weight: 600; }}
+    .top-title {{ font-size: 0.95rem; margin: 0; font-weight: 600; text-align: center; }}
+    .series-banner {{
+      max-width: 820px;
+      margin: 1rem auto 0.75rem;
+      padding: 0.85rem 1rem;
+      background: #19191b;
+      border: 1px solid #2c2c30;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      box-sizing: border-box;
+    }}
+    .series-cover {{
+      width: 68px;
+      height: 96px;
+      object-fit: cover;
+      border-radius: 6px;
+      flex-shrink: 0;
+      border: 1px solid #333338;
+    }}
+    .series-meta {{
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }}
+    .series-name {{
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: #ffffff;
+    }}
+    .chapter-sub {{
+      margin: 0;
+      font-size: 0.9rem;
+      color: #a1a1aa;
+    }}
     .reader {{
       max-width: 820px;
       margin: 0 auto;
@@ -111,9 +176,16 @@ def build_reader_html(series_title: str, ch_label, image_urls: list[str], index_
 <body>
   <header class="top-bar">
     <a href="{index_rel_path}">&larr; All Chapters</a>
-    <h1>{html.escape(page_title)}</h1>
+    <span class="top-title">{html.escape(series_title)}</span>
     <span>{len(image_urls)} pages</span>
   </header>
+  <section class="series-banner">
+    {cover_html}
+    <div class="series-meta">
+      <h1 class="series-name">{html.escape(series_title)}</h1>
+      <p class="chapter-sub">Chapter {html.escape(str(ch_label))} &middot; {len(image_urls)} panels</p>
+    </div>
+  </section>
   <main class="reader">
     {imgs}
   </main>
@@ -311,6 +383,12 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
     page.wait_for_timeout(1000)
 
+    if not (item.get("cover_url") or "").strip():
+        cover_url = discover_series_cover(page)
+        if cover_url:
+            item["cover_url"] = cover_url
+            updated = True
+
     chapters = discover_chapters(page, series_url)
     if not chapters:
         refreshed_hash = discover_series_hash(page, item)
@@ -323,6 +401,10 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
             page.wait_for_timeout(2500)
             page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
             page.wait_for_timeout(1000)
+            if not (item.get("cover_url") or "").strip():
+                cover_url = discover_series_cover(page)
+                if cover_url:
+                    item["cover_url"] = cover_url
             chapters = discover_chapters(page, series_url)
 
     if not chapters:
@@ -344,6 +426,8 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
         if not target_chapters:
             print("  -> Already up to date.")
             return updated
+
+    cover_url = (item.get("cover_url") or "").strip()
 
     for ch_num, ch_url in target_chapters:
         discovered_ch_hash = extract_hash_from_url(ch_url, slug)
@@ -370,6 +454,7 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
             ch_label=ch_label,
             image_urls=image_urls,
             index_rel_path="../../index.html",
+            cover_url=cover_url,
         )
         out_file = out_dir / f"chapter-{ch_label}.html"
         out_file.write_text(reader_html, encoding="utf-8")
