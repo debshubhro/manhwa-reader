@@ -22,7 +22,7 @@ def format_ch_num(num: float):
 
 
 def extract_chapter_num(text: str) -> float | None:
-    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|\$|\?)", text, re.IGNORECASE)
+    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|$|\?)", text, re.IGNORECASE)
     if m:
         return float(m.group(1))
     m = re.search(r"(?:chapter|ch\.?)[-/\s_#]*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
@@ -55,7 +55,7 @@ def extract_hash_from_url(url_str: str, slug: str) -> str:
     if comic_seg.startswith(prefix) and len(comic_seg) > len(prefix):
         return comic_seg[len(prefix):]
 
-    m = re.search(r"-([a-z0-9]{4,16})\$", comic_seg, re.IGNORECASE)
+    m = re.search(r"-([a-z0-9]{4,16})$", comic_seg, re.IGNORECASE)
     return m.group(1).lower() if m else ""
 
 
@@ -334,4 +334,87 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
         latest_label = format_ch_num(latest_num)
         if SEND_NEWEST_ON_BASELINE:
             target_chapters = chapters[-MAX_INITIAL_CHAPTERS:] if MAX_INITIAL_CHAPTERS > 0 else [chapters[-1]]
-            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_chapters)}
+            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_chapters)} newest chapter(s).")
+        else:
+            item["last_chapter"] = latest_label
+            print(f"  -> Baselined at Chapter {latest_label}.")
+            return True
+    else:
+        target_chapters = [(num, url) for num, url in chapters if num > last_ch]
+        if not target_chapters:
+            print("  -> Already up to date.")
+            return updated
+
+    for ch_num, ch_url in target_chapters:
+        discovered_ch_hash = extract_hash_from_url(ch_url, slug)
+        if discovered_ch_hash and discovered_ch_hash != (item.get("hash") or "").strip():
+            print(f"  -> Syncing hash from chapter URL: '{item.get('hash', '')}' -> '{discovered_ch_hash}'")
+            item["hash"] = discovered_ch_hash
+            updated = True
+
+        ch_label = format_ch_num(ch_num)
+        print(f"  -> Fetching Chapter {ch_label}: {ch_url}")
+        page.goto(ch_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(2000)
+
+        image_urls = extract_chapter_panels(page)
+        if len(image_urls) < MIN_PANELS_PER_CHAPTER:
+            print(
+                f"  ! Warning: only {len(image_urls)} panel(s) detected for Chapter {ch_label} "
+                f"(possibly locked/early-access), skipping."
+            )
+            continue
+
+        reader_html = build_reader_html(
+            series_title=item["title"],
+            ch_label=ch_label,
+            image_urls=image_urls,
+            index_rel_path="../../index.html",
+        )
+        out_file = out_dir / f"chapter-{ch_label}.html"
+        out_file.write_text(reader_html, encoding="utf-8")
+
+        if ch_num > float(item.get("last_chapter", 0)):
+            item["last_chapter"] = ch_label
+        updated = True
+        new_releases.append(
+            {
+                "slug": slug,
+                "series_title": item["title"],
+                "chapter": ch_label,
+                "pages": len(image_urls),
+                "file_path": out_file,
+            }
+        )
+
+    return updated
+
+
+def main():
+    series_list = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    any_updated = False
+    new_releases: list[dict] = []
+
+    with Camoufox(headless=True) as browser:
+        page = browser.new_page()
+
+        for item in series_list:
+            try:
+                if process_series(page, item, new_releases):
+                    any_updated = True
+            except Exception as exc:
+                print(f"  ! Error processing {item.get('title', item.get('slug'))}: {exc}")
+
+    if any_updated:
+        CONFIG_FILE.write_text(json.dumps(series_list, indent=2), encoding="utf-8")
+
+    generate_index()
+
+    if new_releases:
+        send_link_digest_email(new_releases)
+    else:
+        print("No new chapters found across any series; no email sent.")
+
+
+if __name__ == "__main__":
+    main()
