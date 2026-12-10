@@ -1,201 +1,215 @@
-from datetime import datetime
 import html
-from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
 
-CHAPTERS_DIR = Path("chapters")
 CONFIG_FILE = Path("series.json")
-OUTPUT_FILE = Path("index.html")
-PAGE_TITLE = "Asura Scans Chapter Index"
+CHAPTERS_DIR = Path("chapters")
+INDEX_FILE = Path("index.html")
 
 
-class TitleExtractor(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.in_tag = None
-        self.title_text = []
-        self.h1_text = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("title", "h1"):
-            self.in_tag = tag
-
-    def handle_endtag(self, tag):
-        if tag == self.in_tag:
-            self.in_tag = None
-
-    def handle_data(self, data):
-        if self.in_tag == "h1":
-            self.h1_text.append(data)
-        elif self.in_tag == "title":
-            self.title_text.append(data)
-
-    def get_best_title(self, fallback: str) -> str:
-        h1 = "".join(self.h1_text).strip()
-        if h1:
-            return re.sub(r"\s+", " ", h1)
-        title = "".join(self.title_text).strip()
-        if title:
-            return re.sub(r"\s+", " ", title)
-        return fallback
+def parse_chapter_filename_num(path: Path) -> float:
+    m = re.search(r"chapter-(\d+(?:\.\d+)?)\.html$", path.name, re.IGNORECASE)
+    return float(m.group(1)) if m else -1.0
 
 
-def natural_sort_key(path: Path):
-    return [
-        int(part) if part.isdigit() else part.lower()
-        for part in re.split(r"(\d+)", str(path))
-    ]
+def format_ch_num(num: float):
+    return int(num) if num.is_integer() else num
 
 
-def extract_chapter_title(file_path: Path) -> str:
-    parser = TitleExtractor()
-    try:
-        parser.feed(file_path.read_text(encoding="utf-8", errors="ignore"))
-    except OSError:
-        pass
-    fallback = file_path.stem.replace("-", " ").replace("_", " ").title()
-    return parser.get_best_title(fallback)
-
-
-def generate_index():
-    series_meta = {}
+def generate_index() -> None:
+    series_list = []
     if CONFIG_FILE.exists():
-        for entry in json.loads(CONFIG_FILE.read_text(encoding="utf-8")):
-            series_meta[entry["slug"]] = entry
+        series_list = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
 
-    sections = []
-    total_chapters = 0
+    cards_html = []
+    for item in series_list:
+        slug = item.get("slug", "").strip()
+        title = item.get("title", slug).strip()
+        cover_url = (item.get("cover_url") or "").strip()
+        last_ch = item.get("last_chapter", "")
 
-    slugs = list(series_meta.keys())
-    if CHAPTERS_DIR.exists():
-        for d in sorted(CHAPTERS_DIR.iterdir()):
-            if d.is_dir() and d.name not in series_meta:
-                slugs.append(d.name)
-
-    for slug in slugs:
         series_dir = CHAPTERS_DIR / slug
-        meta = series_meta.get(slug, {})
-        series_title = meta.get("title", slug.replace("-", " ").title())
-        caught_up = meta.get("last_chapter", 0)
+        chapter_files = []
+        if series_dir.exists():
+            chapter_files = sorted(
+                series_dir.glob("chapter-*.html"),
+                key=parse_chapter_filename_num,
+                reverse=True,
+            )
 
-        html_files = (
-            sorted(series_dir.glob("*.html"), key=natural_sort_key, reverse=True)
-            if series_dir.exists()
-            else []
-        )
-        total_chapters += len(html_files)
+        links_html = []
+        for ch_file in chapter_files:
+            ch_num = parse_chapter_filename_num(ch_file)
+            ch_label = format_ch_num(ch_num) if ch_num >= 0 else ch_file.stem
+            rel_href = f"chapters/{slug}/{ch_file.name}"
+            links_html.append(f'<a class="ch-link" href="{html.escape(rel_href)}">Ch. {html.escape(str(ch_label))}</a>')
 
-        if html_files:
-            items = []
-            for fp in html_files:
-                href = html.escape(fp.as_posix())
-                ch_title = html.escape(extract_chapter_title(fp))
-                items.append(
-                    f'        <li><a href="{href}"><span>{ch_title}</span><span class="file">{html.escape(fp.name)}</span></a></li>'
-                )
-            list_html = "\n".join(items)
+        if not links_html:
+            links_block = '<span class="empty-note">No saved chapters yet</span>'
         else:
-            list_html = f'        <li class="empty">Caught up to Ch. {caught_up} &mdash; waiting for new releases.</li>'
+            links_block = f'<div class="ch-list">{"".join(links_html)}</div>'
 
-        sections.append(f"""    <details open>
-      <summary>
-        <span class="series-title">{html.escape(series_title)}</span>
-        <span class="badge">Latest: Ch. {caught_up} &middot; {len(html_files)} saved</span>
-      </summary>
-      <ul>
-{list_html}
-      </ul>
-    </details>""")
+        cover_img = (
+            f'<img class="card-cover" src="{html.escape(cover_url)}" alt="{html.escape(title)} cover">'
+            if cover_url
+            else '<div class="card-cover card-cover-placeholder">No Cover</div>'
+        )
 
-    updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        badge_text = f"Latest: Ch. {last_ch}" if last_ch != "" else "Tracked"
+
+        cards_html.append(
+            f"""<article class="series-card">
+      {cover_img}
+      <div class="card-body">
+        <div class="card-header">
+          <h2 class="card-title">{html.escape(title)}</h2>
+          <span class="ch-badge">{html.escape(str(badge_text))}</span>
+        </div>
+        {links_block}
+      </div>
+    </article>"""
+        )
+
+    cards_joined = "\n    ".join(cards_html) if cards_html else '<p class="empty-note">No series configured.</p>'
+
     page_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{html.escape(PAGE_TITLE)}</title>
+  <meta name="referrer" content="no-referrer">
+  <title>Asura Scans Reader Index</title>
   <style>
-    :root {{
-      --bg: #0f1115;
-      --card: #181b22;
-      --text: #f3f4f6;
-      --muted: #9ca3af;
-      --border: #2a2f3a;
-      --accent: #a855f7;
-    }}
     body {{
+      margin: 0;
+      padding: 1.5rem 1rem 3rem;
+      background: #111111;
+      color: #eeeeee;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      max-width: 780px;
-      margin: 2.5rem auto;
-      padding: 0 1.25rem;
-      line-height: 1.5;
     }}
-    header {{
-      margin-bottom: 1.75rem;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 1rem;
+    .container {{
+      max-width: 960px;
+      margin: 0 auto;
     }}
-    h1 {{ margin: 0 0 0.25rem 0; font-size: 1.65rem; }}
-    .meta {{ color: var(--muted); font-size: 0.875rem; }}
-    details {{
-      background: var(--card);
-      border: 1px solid var(--border);
+    .page-header {{
+      margin-bottom: 1.5rem;
+      border-bottom: 1px solid #26262a;
+      padding-bottom: 0.75rem;
+    }}
+    .page-header h1 {{
+      margin: 0 0 0.25rem;
+      font-size: 1.5rem;
+      color: #ffffff;
+    }}
+    .page-header p {{
+      margin: 0;
+      color: #a1a1aa;
+      font-size: 0.92rem;
+    }}
+    .grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+      gap: 1rem;
+    }}
+    .series-card {{
+      display: flex;
+      gap: 0.95rem;
+      background: #19191b;
+      border: 1px solid #2c2c30;
       border-radius: 10px;
-      margin-bottom: 1rem;
-      padding: 0.85rem 1rem;
+      padding: 0.85rem;
+      box-sizing: border-box;
     }}
-    summary {{
-      cursor: pointer;
+    .card-cover {{
+      width: 78px;
+      height: 112px;
+      object-fit: cover;
+      border-radius: 6px;
+      flex-shrink: 0;
+      border: 1px solid #333338;
+    }}
+    .card-cover-placeholder {{
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      font-weight: 600;
-      list-style: none;
+      justify-content: center;
+      background: #222226;
+      color: #8e8e98;
+      font-size: 0.75rem;
+      text-align: center;
     }}
-    summary::-webkit-details-marker {{ display: none; }}
-    .series-title {{ font-size: 1.05rem; color: #ffffff; }}
-    .badge {{ font-size: 0.8rem; color: var(--muted); font-weight: 500; }}
-    ul {{
-      list-style: none;
-      padding: 0;
-      margin: 0.85rem 0 0 0;
-      display: flex;
-      flex-direction: column;
-      gap: 0.45rem;
+    .card-body {{
+      flex: 1;
+      min-width: 0;
     }}
-    li a {{
+    .card-header {{
       display: flex;
       justify-content: space-between;
-      padding: 0.6rem 0.75rem;
-      background: #12141a;
-      border: 1px solid var(--border);
+      align-items: flex-start;
+      gap: 0.5rem;
+      margin-bottom: 0.6rem;
+    }}
+    .card-title {{
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #ffffff;
+    }}
+    .ch-badge {{
+      background: #232732;
+      color: #93c5fd;
+      border: 1px solid #334155;
+      border-radius: 999px;
+      padding: 0.2rem 0.55rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }}
+    .ch-list {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }}
+    .ch-link {{
+      display: inline-block;
+      padding: 0.3rem 0.55rem;
+      background: #242429;
+      color: #e4e4e7;
+      border: 1px solid #35353c;
       border-radius: 6px;
       text-decoration: none;
-      color: var(--accent);
-      font-weight: 500;
+      font-size: 0.82rem;
     }}
-    li a:hover {{ border-color: var(--accent); }}
-    .file {{ font-family: monospace; font-size: 0.8rem; color: var(--muted); }}
-    .empty {{ color: var(--muted); font-size: 0.875rem; padding: 0.35rem 0; }}
+    .ch-link:hover {{
+      border-color: #60a5fa;
+      color: #93c5fd;
+    }}
+    .empty-note {{
+      color: #8e8e98;
+      font-size: 0.85rem;
+    }}
+    @media (max-width: 520px) {{
+      .grid {{
+        grid-template-columns: 1fr;
+      }}
+    }}
   </style>
 </head>
 <body>
-  <header>
-    <h1>{html.escape(PAGE_TITLE)}</h1>
-    <div class="meta">{len(slugs)} series &middot; {total_chapters} saved chapters &middot; Updated {updated_at}</div>
-  </header>
-  <main>
-{chr(10).join(sections)}
-  </main>
+  <div class="container">
+    <header class="page-header">
+      <h1>Tracked Manhwa</h1>
+      <p>Cover art, latest tracked chapter, and saved reader links</p>
+    </header>
+    <main class="grid">
+      {cards_joined}
+    </main>
+  </div>
 </body>
 </html>
 """
-    OUTPUT_FILE.write_text(page_html, encoding="utf-8")
-    print(f"Generated {OUTPUT_FILE} ({total_chapters} saved chapters across {len(slugs)} series).")
+
+    INDEX_FILE.write_text(page_html, encoding="utf-8")
 
 
 if __name__ == "__main__":
