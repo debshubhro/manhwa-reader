@@ -27,7 +27,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install -U "camoufox[geoip]" playwright
 
+      - name: Cache Camoufox/Camoucat browser
+        id: cache-browser
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/camoufox
+            ~/.cache/camoucat
+          key: camoucat-${{ runner.os }}-py312-${{ hashFiles('.github/workflows/scrape.yaml') }}
+
       - name: Fetch Camoufox browser
+        if: steps.cache-browser.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python -m camoufox fetch
 
       - name: Check for new chapters and send digest email
