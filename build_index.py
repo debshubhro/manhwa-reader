@@ -43,7 +43,13 @@ def generate_index() -> None:
             ch_num = parse_chapter_filename_num(ch_file)
             ch_label = format_ch_num(ch_num) if ch_num >= 0 else ch_file.stem
             rel_href = f"chapters/{slug}/{ch_file.name}"
-            links_html.append(f'<a class="ch-link" href="{html.escape(rel_href)}">Ch. {html.escape(str(ch_label))}</a>')
+            read_key = f"{slug}:{ch_label}"
+            links_html.append(
+                f'<a class="ch-link" data-read-key="{html.escape(str(read_key))}" '
+                f'href="{html.escape(rel_href)}">'
+                f'<span class="read-dot" aria-hidden="true"></span>'
+                f'Ch. {html.escape(str(ch_label))}</a>'
+            )
 
         if not links_html:
             links_block = '<span class="empty-note">No saved chapters yet</span>'
@@ -59,12 +65,15 @@ def generate_index() -> None:
         badge_text = f"Latest: Ch. {last_ch}" if last_ch != "" else "Tracked"
 
         cards_html.append(
-            f"""<article class="series-card">
+            f"""<article class="series-card" data-slug="{html.escape(slug)}">
       {cover_img}
       <div class="card-body">
         <div class="card-header">
           <h2 class="card-title">{html.escape(title)}</h2>
-          <span class="ch-badge">{html.escape(str(badge_text))}</span>
+          <div class="card-actions">
+            <span class="ch-badge">{html.escape(str(badge_text))}</span>
+            <button type="button" class="mini-btn" data-mark-series="{html.escape(slug)}">Mark read</button>
+          </div>
         </div>
         {links_block}
       </div>
@@ -149,6 +158,12 @@ def generate_index() -> None:
       gap: 0.5rem;
       margin-bottom: 0.6rem;
     }}
+    .card-actions {{
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex-shrink: 0;
+    }}
     .card-title {{
       margin: 0;
       font-size: 1.05rem;
@@ -165,13 +180,28 @@ def generate_index() -> None:
       font-weight: 600;
       white-space: nowrap;
     }}
+    .mini-btn {{
+      background: #202025;
+      color: #cbd5e1;
+      border: 1px solid #3a3a44;
+      border-radius: 6px;
+      padding: 0.2rem 0.5rem;
+      font-size: 0.74rem;
+      cursor: pointer;
+    }}
+    .mini-btn:hover {{
+      border-color: #60a5fa;
+      color: #ffffff;
+    }}
     .ch-list {{
       display: flex;
       flex-wrap: wrap;
       gap: 0.4rem;
     }}
     .ch-link {{
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
       padding: 0.3rem 0.55rem;
       background: #242429;
       color: #e4e4e7;
@@ -183,6 +213,21 @@ def generate_index() -> None:
     .ch-link:hover {{
       border-color: #60a5fa;
       color: #93c5fd;
+    }}
+    .read-dot {{
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #38bdf8;
+      flex-shrink: 0;
+    }}
+    .ch-link.is-read {{
+      opacity: 0.58;
+      background: #1b1c20;
+      border-color: #2b2d34;
+    }}
+    .ch-link.is-read .read-dot {{
+      background: #22c55e;
     }}
     .empty-note {{
       color: #8e8e98;
@@ -199,12 +244,45 @@ def generate_index() -> None:
   <div class="container">
     <header class="page-header">
       <h1>Tracked Manhwa</h1>
-      <p>Cover art, latest tracked chapter, and saved reader links</p>
+      <p>Cover art, latest tracked chapter, and saved reader links (blue = unread, green = read)</p>
     </header>
     <main class="grid">
       {cards_joined}
     </main>
   </div>
+  <script>
+    const READ_KEY = "asura_read_chapters_v1";
+    function getReadSet() {{
+      try {{ return new Set(JSON.parse(localStorage.getItem(READ_KEY) || "[]")); }}
+      catch {{ return new Set(); }}
+    }}
+    function saveReadSet(set) {{
+      localStorage.setItem(READ_KEY, JSON.stringify([...set]));
+    }}
+    function refreshReadUI() {{
+      const readSet = getReadSet();
+      document.querySelectorAll(".ch-link[data-read-key]").forEach((a) => {{
+        a.classList.toggle("is-read", readSet.has(a.dataset.readKey));
+      }});
+    }}
+    document.querySelectorAll("[data-mark-series]").forEach((btn) => {{
+      btn.addEventListener("click", () => {{
+        const card = btn.closest(".series-card");
+        if (!card) return;
+        const links = [...card.querySelectorAll(".ch-link[data-read-key]")];
+        const readSet = getReadSet();
+        const allRead = links.length > 0 && links.every((a) => readSet.has(a.dataset.readKey));
+        links.forEach((a) => {{
+          if (allRead) readSet.delete(a.dataset.readKey);
+          else readSet.add(a.dataset.readKey);
+        }});
+        saveReadSet(readSet);
+        btn.textContent = allRead ? "Mark read" : "Unread all";
+        refreshReadUI();
+      }});
+    }});
+    refreshReadUI();
+  </script>
 </body>
 </html>
 """
