@@ -22,7 +22,7 @@ def format_ch_num(num: float):
 
 
 def extract_chapter_num(text: str) -> float | None:
-    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|$|\?)", text, re.IGNORECASE)
+    m = re.search(r"/chapter/(\d+(?:\.\d+)?)(?:/|\$|\?)", text, re.IGNORECASE)
     if m:
         return float(m.group(1))
     m = re.search(r"(?:chapter|ch\.?)[-/\s_#]*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
@@ -55,7 +55,7 @@ def extract_hash_from_url(url_str: str, slug: str) -> str:
     if comic_seg.startswith(prefix) and len(comic_seg) > len(prefix):
         return comic_seg[len(prefix):]
 
-    m = re.search(r"-([a-z0-9]{4,16})$", comic_seg, re.IGNORECASE)
+    m = re.search(r"-([a-z0-9]{4,16})\$", comic_seg, re.IGNORECASE)
     return m.group(1).lower() if m else ""
 
 
@@ -130,6 +130,7 @@ def build_reader_html(
     image_urls: list[str],
     index_rel_path: str,
     cover_url: str = "",
+    series_slug: str = "",
 ) -> str:
     imgs = "\n    ".join(
         f'<img src="{html.escape(src)}" loading="lazy" alt="Page {i + 1}">'
@@ -141,6 +142,7 @@ def build_reader_html(
         if cover_url
         else ""
     )
+    read_id = f"{series_slug}:{ch_label}" if series_slug else f"{series_title}:{ch_label}"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -172,6 +174,21 @@ def build_reader_html(
       text-decoration: none;
       font-size: 0.9rem;
       font-weight: 600;
+    }}
+    .top-right {{
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      font-size: 0.85rem;
+    }}
+    .read-btn {{
+      background: #232732;
+      color: #e4e4e7;
+      border: 1px solid #3f3f46;
+      border-radius: 6px;
+      padding: 0.25rem 0.55rem;
+      font-size: 0.8rem;
+      cursor: pointer;
     }}
     .top-title {{ font-size: 0.95rem; margin: 0; font-weight: 600; text-align: center; }}
     .series-banner {{
@@ -224,7 +241,10 @@ def build_reader_html(
   <header class="top-bar">
     <a href="{index_rel_path}">&larr; All Chapters</a>
     <span class="top-title">{html.escape(series_title)}</span>
-    <span>{len(image_urls)} pages</span>
+    <div class="top-right">
+      <span>{len(image_urls)} pages</span>
+      <button id="toggleReadBtn" class="read-btn" type="button">Marked Read</button>
+    </div>
   </header>
   <section class="series-banner">
     {cover_html}
@@ -236,6 +256,36 @@ def build_reader_html(
   <main class="reader">
     {imgs}
   </main>
+  <script>
+    (() => {{
+      const STORAGE_KEY = "asura_read_chapters_v1";
+      const readId = {json.dumps(read_id)};
+      const btn = document.getElementById("toggleReadBtn");
+      function readSet() {{
+        try {{ return new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]")); }}
+        catch {{ return new Set(); }}
+      }}
+      function writeSet(s) {{
+        localStorage.setItem(STORAGE_KEY, JSON.stringify([...s]));
+      }}
+      function syncBtn() {{
+        const isRead = readSet().has(readId);
+        if (btn) btn.textContent = isRead ? "Marked Read" : "Mark Read";
+      }}
+      const initial = readSet();
+      initial.add(readId);
+      writeSet(initial);
+      syncBtn();
+      if (btn) {{
+        btn.addEventListener("click", () => {{
+          const s = readSet();
+          if (s.has(readId)) s.delete(readId); else s.add(readId);
+          writeSet(s);
+          syncBtn();
+        }});
+      }}
+    }})();
+  </script>
 </body>
 </html>
 """
@@ -430,126 +480,4 @@ def process_series(page, item: dict, new_releases: list[dict]) -> bool:
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
     page.wait_for_timeout(1000)
 
-    cover_url = discover_series_cover(page, slug=slug, title=item.get("title", ""))
-    if cover_url and cover_url != (item.get("cover_url") or "").strip():
-        item["cover_url"] = cover_url
-        updated = True
-    effective_cover = (item.get("cover_url") or "").strip()
-    if effective_cover:
-        update_existing_reader_covers(out_dir, item["title"], effective_cover)
-
-    chapters = discover_chapters(page, series_url)
-    if not chapters:
-        refreshed_hash = discover_series_hash(page, item)
-        if refreshed_hash and refreshed_hash != (item.get("hash") or "").strip():
-            print(f"  -> Updated hash from '{item.get('hash', '')}' to '{refreshed_hash}'")
-            item["hash"] = refreshed_hash
-            updated = True
-            series_url = build_series_url(item)
-            page.goto(series_url, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_timeout(2500)
-            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            page.wait_for_timeout(1000)
-            refreshed_cover = discover_series_cover(page, slug=slug, title=item.get("title", ""))
-            if refreshed_cover and refreshed_cover != (item.get("cover_url") or "").strip():
-                item["cover_url"] = refreshed_cover
-                updated = True
-            effective_cover = (item.get("cover_url") or "").strip()
-            if effective_cover:
-                update_existing_reader_covers(out_dir, item["title"], effective_cover)
-            chapters = discover_chapters(page, series_url)
-
-    if not chapters:
-        print(f"  ! No chapter links found on {series_url}.")
-        return updated
-
-    if last_ch == 0:
-        latest_num, _ = chapters[-1]
-        latest_label = format_ch_num(latest_num)
-        if SEND_NEWEST_ON_BASELINE:
-            target_chapters = chapters[-MAX_INITIAL_CHAPTERS:] if MAX_INITIAL_CHAPTERS > 0 else [chapters[-1]]
-            print(f"  -> Initial run (latest Ch. {latest_label}); fetching {len(target_chapters)} newest chapter(s).")
-        else:
-            item["last_chapter"] = latest_label
-            print(f"  -> Baselined at Chapter {latest_label}.")
-            return True
-    else:
-        target_chapters = [(num, url) for num, url in chapters if num > last_ch]
-        if not target_chapters:
-            print("  -> Already up to date.")
-            return updated
-
-    for ch_num, ch_url in target_chapters:
-        discovered_ch_hash = extract_hash_from_url(ch_url, slug)
-        if discovered_ch_hash and discovered_ch_hash != (item.get("hash") or "").strip():
-            print(f"  -> Syncing hash from chapter URL: '{item.get('hash', '')}' -> '{discovered_ch_hash}'")
-            item["hash"] = discovered_ch_hash
-            updated = True
-
-        ch_label = format_ch_num(ch_num)
-        print(f"  -> Fetching Chapter {ch_label}: {ch_url}")
-        page.goto(ch_url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(2000)
-
-        image_urls = extract_chapter_panels(page)
-        if len(image_urls) < MIN_PANELS_PER_CHAPTER:
-            print(
-                f"  ! Warning: only {len(image_urls)} panel(s) detected for Chapter {ch_label} "
-                f"(possibly locked/early-access), skipping."
-            )
-            continue
-
-        reader_html = build_reader_html(
-            series_title=item["title"],
-            ch_label=ch_label,
-            image_urls=image_urls,
-            index_rel_path="../../index.html",
-            cover_url=effective_cover,
-        )
-        out_file = out_dir / f"chapter-{ch_label}.html"
-        out_file.write_text(reader_html, encoding="utf-8")
-
-        if ch_num > float(item.get("last_chapter", 0)):
-            item["last_chapter"] = ch_label
-        updated = True
-        new_releases.append(
-            {
-                "slug": slug,
-                "series_title": item["title"],
-                "chapter": ch_label,
-                "pages": len(image_urls),
-                "file_path": out_file,
-            }
-        )
-
-    return updated
-
-
-def main():
-    series_list = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    any_updated = False
-    new_releases: list[dict] = []
-
-    with Camoufox(headless=True) as browser:
-        page = browser.new_page()
-
-        for item in series_list:
-            try:
-                if process_series(page, item, new_releases):
-                    any_updated = True
-            except Exception as exc:
-                print(f"  ! Error processing {item.get('title', item.get('slug'))}: {exc}")
-
-    if any_updated:
-        CONFIG_FILE.write_text(json.dumps(series_list, indent=2), encoding="utf-8")
-
-    generate_index()
-
-    if new_releases:
-        send_link_digest_email(new_releases)
-    else:
-        print("No new chapters found across any series; no email sent.")
-
-
-if __name__ == "__main__":
-    main()
+    cover_url = discover_series_cover(page,
