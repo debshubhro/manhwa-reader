@@ -1,5 +1,6 @@
 import html
 import json
+import os
 from pathlib import Path
 import re
 
@@ -17,11 +18,19 @@ def format_ch_num(num: float):
     return int(num) if num.is_integer() else num
 
 
+def get_actions_url() -> str:
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if "/" in repo:
+        return f"https://github.com/{repo}/actions/workflows/scrape.yaml"
+    return "https://github.com"
+
+
 def generate_index() -> None:
     series_list = []
     if CONFIG_FILE.exists():
         series_list = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
 
+    actions_url = get_actions_url()
     cards_html = []
     for item in series_list:
         slug = item.get("slug", "").strip()
@@ -73,6 +82,7 @@ def generate_index() -> None:
           <div class="card-actions">
             <span class="ch-badge">{html.escape(str(badge_text))}</span>
             <button type="button" class="mini-btn" data-mark-series="{html.escape(slug)}">Mark read</button>
+            <button type="button" class="mini-btn danger-btn" data-stage-remove="{html.escape(slug)}">Remove</button>
           </div>
         </div>
         {links_block}
@@ -81,6 +91,7 @@ def generate_index() -> None:
         )
 
     cards_joined = "\n    ".join(cards_html) if cards_html else '<p class="empty-note">No series configured.</p>'
+    base_json = json.dumps(series_list)
 
     page_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -102,7 +113,12 @@ def generate_index() -> None:
       margin: 0 auto;
     }}
     .page-header {{
-      margin-bottom: 1.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
       border-bottom: 1px solid #26262a;
       padding-bottom: 0.75rem;
     }}
@@ -115,6 +131,104 @@ def generate_index() -> None:
       margin: 0;
       color: #a1a1aa;
       font-size: 0.92rem;
+    }}
+    .header-btns {{
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+    }}
+    .btn {{
+      background: #2563eb;
+      color: #ffffff;
+      border: 1px solid #3b82f6;
+      border-radius: 7px;
+      padding: 0.45rem 0.8rem;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }}
+    .btn.secondary {{
+      background: #202025;
+      color: #e4e4e7;
+      border-color: #3a3a44;
+    }}
+    .manage-panel {{
+      display: none;
+      background: #16161a;
+      border: 1px solid #303038;
+      border-radius: 10px;
+      padding: 1rem;
+      margin-bottom: 1.25rem;
+    }}
+    .manage-panel.open {{
+      display: block;
+    }}
+    .form-row {{
+      display: grid;
+      grid-template-columns: 2fr 1fr auto;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }}
+    .form-row input {{
+      background: #1f1f25;
+      color: #f4f4f5;
+      border: 1px solid #3b3b45;
+      border-radius: 6px;
+      padding: 0.5rem 0.65rem;
+      font-size: 0.88rem;
+    }}
+    .staged-list {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin: 0.5rem 0 0.75rem;
+    }}
+    .staged-chip {{
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      background: #232732;
+      border: 1px solid #3b4963;
+      border-radius: 999px;
+      padding: 0.22rem 0.65rem;
+      font-size: 0.78rem;
+    }}
+    .staged-chip.remove {{
+      background: #2d1b1e;
+      border-color: #7f1d1d;
+      color: #fecaca;
+    }}
+    .staged-chip button {{
+      background: none;
+      border: none;
+      color: inherit;
+      cursor: pointer;
+      font-weight: 700;
+      padding: 0;
+    }}
+    .json-preview {{
+      width: 100%;
+      min-height: 150px;
+      background: #0d0d10;
+      color: #d4d4d8;
+      border: 1px solid #2d2d35;
+      border-radius: 6px;
+      padding: 0.65rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      box-sizing: border-box;
+    }}
+    .panel-actions {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.6rem;
+      align-items: center;
+    }}
+    .status-msg {{
+      font-size: 0.82rem;
+      color: #93c5fd;
     }}
     .grid {{
       display: grid;
@@ -129,6 +243,10 @@ def generate_index() -> None:
       border-radius: 10px;
       padding: 0.85rem;
       box-sizing: border-box;
+    }}
+    .series-card.staged-removal {{
+      border-color: #991b1b;
+      opacity: 0.6;
     }}
     .card-cover {{
       width: 78px;
@@ -160,8 +278,9 @@ def generate_index() -> None:
     }}
     .card-actions {{
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 0.4rem;
+      gap: 0.35rem;
       flex-shrink: 0;
     }}
     .card-title {{
@@ -192,6 +311,10 @@ def generate_index() -> None:
     .mini-btn:hover {{
       border-color: #60a5fa;
       color: #ffffff;
+    }}
+    .danger-btn:hover {{
+      border-color: #ef4444;
+      color: #fca5a5;
     }}
     .ch-list {{
       display: flex;
@@ -233,25 +356,50 @@ def generate_index() -> None:
       color: #8e8e98;
       font-size: 0.85rem;
     }}
-    @media (max-width: 520px) {{
-      .grid {{
-        grid-template-columns: 1fr;
-      }}
+    @media (max-width: 640px) {{
+      .grid {{ grid-template-columns: 1fr; }}
+      .form-row {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>
 <body>
   <div class="container">
     <header class="page-header">
-      <h1>Tracked Manhwa</h1>
-      <p>Cover art, latest tracked chapter, and saved reader links (blue = unread, green = read)</p>
+      <div>
+        <h1>Tracked Manhwa</h1>
+        <p>Cover art, latest tracked chapter, and saved reader links (blue = unread, green = read)</p>
+      </div>
+      <div class="header-btns">
+        <button id="toggleManageBtn" class="btn secondary" type="button">Manage Series</button>
+        <a class="btn" href="{html.escape(actions_url)}" target="_blank" rel="noopener">Run Scraper</a>
+      </div>
     </header>
+
+    <section id="managePanel" class="manage-panel" aria-label="Manage series">
+      <div class="form-row">
+        <input id="seriesUrlInput" type="url" placeholder="Paste Asura Scans comic or benchmark chapter URL">
+        <input id="seriesTitleInput" type="text" placeholder="Optional title override">
+        <button id="stageAddBtn" class="btn" type="button">Stage Add / Update</button>
+      </div>
+      <div id="stagedChips" class="staged-list"></div>
+      <textarea id="jsonPreview" class="json-preview" spellcheck="false"></textarea>
+      <div class="panel-actions">
+        <button id="copyJsonBtn" class="btn secondary" type="button">Copy series.json</button>
+        <button id="downloadJsonBtn" class="btn secondary" type="button">Download series.json</button>
+        <button id="clearStagedBtn" class="btn secondary" type="button">Clear Staged</button>
+        <span id="manageStatus" class="status-msg"></span>
+      </div>
+    </section>
+
     <main class="grid">
       {cards_joined}
     </main>
   </div>
   <script>
     const READ_KEY = "asura_read_chapters_v1";
+    const PENDING_KEY = "asura_pending_changes_v1";
+    const BASE_SERIES = {base_json};
+
     function getReadSet() {{
       try {{ return new Set(JSON.parse(localStorage.getItem(READ_KEY) || "[]")); }}
       catch {{ return new Set(); }}
@@ -272,6 +420,163 @@ def generate_index() -> None:
         btn.textContent = allRead ? "Unread all" : "Mark read";
       }});
     }}
+
+    function loadPending() {{
+      try {{
+        const parsed = JSON.parse(localStorage.getItem(PENDING_KEY) || "{{}}");
+        return {{ adds: parsed.adds || [], removes: parsed.removes || [] }};
+      }} catch {{
+        return {{ adds: [], removes: [] }};
+      }}
+    }}
+    function savePending(pending) {{
+      localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    }}
+    function parseAsuraUrl(rawUrl, customTitle) {{
+      const u = new URL(rawUrl.trim());
+      const parts = u.pathname.split("/").filter(Boolean);
+      const idx = parts.indexOf("comics");
+      if (idx === -1 || !parts[idx + 1]) throw new Error("Expected an Asura Scans /comics/ URL.");
+      const comicSeg = parts[idx + 1];
+      const chMatch = u.pathname.match(/\\/chapter\\/(\\d+(?:\\.\\d+)?)/i);
+      const benchCh = chMatch ? Number(chMatch[1]) : 0;
+      const hashMatch = comicSeg.match(/^(.+?)-([a-z0-9]{{4,16}})$/i);
+      const slug = (hashMatch ? hashMatch[1] : comicSeg).toLowerCase();
+      const hash = hashMatch ? hashMatch[2].toLowerCase() : "";
+      const title = (customTitle || "").trim() || slug.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+      return {{ slug, title, hash, last_chapter: Number.isInteger(benchCh) ? benchCh : benchCh }};
+    }}
+    function buildMergedSeries(pending) {{
+      const removeSet = new Set(pending.removes);
+      const map = new Map();
+      for (const item of BASE_SERIES) {{
+        if (!removeSet.has(item.slug)) map.set(item.slug, {{ ...item }});
+      }}
+      for (const add of pending.adds) {{
+        const existing = map.get(add.slug) || {{}};
+        map.set(add.slug, {{
+          ...existing,
+          slug: add.slug,
+          title: add.title || existing.title || add.slug,
+          hash: add.hash || existing.hash || "",
+          last_chapter: add.last_chapter ?? existing.last_chapter ?? 0,
+          cover_url: existing.cover_url || ""
+        }});
+      }}
+      return [...map.values()];
+    }}
+    function setStatus(msg) {{
+      const el = document.getElementById("manageStatus");
+      if (el) el.textContent = msg;
+    }}
+    function renderManageUI() {{
+      const pending = loadPending();
+      const chips = document.getElementById("stagedChips");
+      const preview = document.getElementById("jsonPreview");
+      const removeSet = new Set(pending.removes);
+
+      document.querySelectorAll(".series-card[data-slug]").forEach((card) => {{
+        card.classList.toggle("staged-removal", removeSet.has(card.dataset.slug));
+      }});
+
+      if (chips) {{
+        chips.innerHTML = "";
+        for (const item of pending.adds) {{
+          const chip = document.createElement("span");
+          chip.className = "staged-chip";
+          chip.textContent = `+ ${{item.slug}} (ch ${{item.last_chapter}}) `;
+          const x = document.createElement("button");
+          x.textContent = "×";
+          x.addEventListener("click", () => {{
+            const p = loadPending();
+            p.adds = p.adds.filter((a) => a.slug !== item.slug);
+            savePending(p);
+            renderManageUI();
+          }});
+          chip.appendChild(x);
+          chips.appendChild(chip);
+        }}
+        for (const slug of pending.removes) {{
+          const chip = document.createElement("span");
+          chip.className = "staged-chip remove";
+          chip.textContent = `- ${{slug}} `;
+          const x = document.createElement("button");
+          x.textContent = "×";
+          x.addEventListener("click", () => {{
+            const p = loadPending();
+            p.removes = p.removes.filter((r) => r !== slug);
+            savePending(p);
+            renderManageUI();
+          }});
+          chip.appendChild(x);
+          chips.appendChild(chip);
+        }}
+      }}
+      if (preview) {{
+        preview.value = JSON.stringify(buildMergedSeries(pending), null, 2);
+      }}
+    }}
+
+    document.getElementById("toggleManageBtn")?.addEventListener("click", () => {{
+      document.getElementById("managePanel")?.classList.toggle("open");
+      renderManageUI();
+    }});
+    document.getElementById("stageAddBtn")?.addEventListener("click", () => {{
+      const urlEl = document.getElementById("seriesUrlInput");
+      const titleEl = document.getElementById("seriesTitleInput");
+      try {{
+        const entry = parseAsuraUrl(urlEl.value, titleEl.value);
+        const pending = loadPending();
+        pending.removes = pending.removes.filter((s) => s !== entry.slug);
+        pending.adds = pending.adds.filter((a) => a.slug !== entry.slug);
+        pending.adds.push(entry);
+        savePending(pending);
+        urlEl.value = "";
+        titleEl.value = "";
+        setStatus(`Staged ${{entry.slug}} (benchmark ch. ${{entry.last_chapter}}). Commit series.json, then click Run Scraper.`);
+        renderManageUI();
+      }} catch (err) {{
+        setStatus(err.message || "Invalid URL.");
+      }}
+    }});
+    document.querySelectorAll("[data-stage-remove]").forEach((btn) => {{
+      btn.addEventListener("click", () => {{
+        const slug = btn.dataset.stageRemove;
+        const typed = prompt(`Type "${{slug}}" to confirm removing this series from series.json:`);
+        if (typed !== slug) {{
+          setStatus(`Removal cancelled for ${{slug}}.`);
+          return;
+        }}
+        const pending = loadPending();
+        pending.adds = pending.adds.filter((a) => a.slug !== slug);
+        if (!pending.removes.includes(slug)) pending.removes.push(slug);
+        savePending(pending);
+        document.getElementById("managePanel")?.classList.add("open");
+        setStatus(`Staged removal for ${{slug}}. Copy or download series.json to apply.`);
+        renderManageUI();
+      }});
+    }});
+    document.getElementById("copyJsonBtn")?.addEventListener("click", async () => {{
+      const text = document.getElementById("jsonPreview")?.value || "";
+      await navigator.clipboard.writeText(text);
+      setStatus("Copied merged series.json to clipboard.");
+    }});
+    document.getElementById("downloadJsonBtn")?.addEventListener("click", () => {{
+      const text = document.getElementById("jsonPreview")?.value || "";
+      const blob = new Blob([text], {{ type: "application/json" }});
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "series.json";
+      a.click();
+      URL.revokeObjectURL(a.href);
+      setStatus("Downloaded series.json — upload it to your repo root.");
+    }});
+    document.getElementById("clearStagedBtn")?.addEventListener("click", () => {{
+      savePending({{ adds: [], removes: [] }});
+      setStatus("Cleared staged changes.");
+      renderManageUI();
+    }});
+
     document.querySelectorAll("[data-mark-series]").forEach((btn) => {{
       btn.addEventListener("click", () => {{
         const card = btn.closest(".series-card");
@@ -288,6 +593,7 @@ def generate_index() -> None:
       }});
     }});
     refreshReadUI();
+    renderManageUI();
   </script>
 </body>
 </html>
