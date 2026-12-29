@@ -264,6 +264,13 @@ def generate_index() -> None:
       document.querySelectorAll(".ch-link[data-read-key]").forEach((a) => {{
         a.classList.toggle("is-read", readSet.has(a.dataset.readKey));
       }});
+      document.querySelectorAll(".series-card").forEach((card) => {{
+        const btn = card.querySelector("[data-mark-series]");
+        const links = [...card.querySelectorAll(".ch-link[data-read-key]")];
+        if (!btn) return;
+        const allRead = links.length > 0 && links.every((a) => readSet.has(a.dataset.readKey));
+        btn.textContent = allRead ? "Unread all" : "Mark read";
+      }});
     }}
     document.querySelectorAll("[data-mark-series]").forEach((btn) => {{
       btn.addEventListener("click", () => {{
@@ -277,7 +284,6 @@ def generate_index() -> None:
           else readSet.add(a.dataset.readKey);
         }});
         saveReadSet(readSet);
-        btn.textContent = allRead ? "Mark read" : "Unread all";
         refreshReadUI();
       }});
     }});
